@@ -1,3 +1,4 @@
+
 import { useEffect, useState } from "react";
 import "./index.css";
 
@@ -24,7 +25,6 @@ function App() {
         }
 
         const data = await response.json();
-
         setApiOnline(data.status === "healthy");
       } catch {
         setApiOnline(false);
@@ -108,6 +108,22 @@ function App() {
 
   const mlConfidence = result?.prediction?.confidence;
 
+  const phishingProbability =
+    result?.prediction?.phishing_probability;
+
+  const legitimateProbability =
+    result?.prediction?.legitimate_probability;
+
+  const hasProbabilityBreakdown =
+    typeof phishingProbability === "number" &&
+    Number.isFinite(phishingProbability) &&
+    phishingProbability >= 0 &&
+    phishingProbability <= 1 &&
+    typeof legitimateProbability === "number" &&
+    Number.isFinite(legitimateProbability) &&
+    legitimateProbability >= 0 &&
+    legitimateProbability <= 1;
+
   return (
     <div className="app">
 
@@ -133,8 +149,6 @@ function App() {
 
         </div>
 
-        {/* REAL API STATUS */}
-
         <div
           className={`status ${
             apiOnline ? "online" : "offline"
@@ -142,13 +156,10 @@ function App() {
         >
           <span className="status-dot"></span>
 
-          {apiOnline
-            ? "API Online"
-            : "API Offline"}
+          {apiOnline ? "API Online" : "API Offline"}
         </div>
 
       </header>
-
 
       {/* =====================================================
           MAIN CONTENT
@@ -177,7 +188,6 @@ function App() {
             and threat indicators in real time.
           </p>
 
-
           {/* URL SCANNER */}
 
           <div className="scanner">
@@ -190,9 +200,7 @@ function App() {
                 type="text"
                 placeholder="Enter website URL, e.g. https://example.com"
                 value={url}
-                onChange={(e) =>
-                  setUrl(e.target.value)
-                }
+                onChange={(e) => setUrl(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     analyzeUrl();
@@ -202,21 +210,15 @@ function App() {
 
             </div>
 
-
             <button
               className="analyze-button"
               onClick={analyzeUrl}
               disabled={loading}
             >
-              {loading
-                ? "Analyzing..."
-                : "🔍 Analyze Website"}
+              {loading ? "Analyzing..." : "🔍 Analyze Website"}
             </button>
 
           </div>
-
-
-          {/* ERROR */}
 
           {error && (
             <div className="error-box">
@@ -225,7 +227,6 @@ function App() {
           )}
 
         </section>
-
 
         {/* ===================================================
             LOADING
@@ -253,7 +254,6 @@ function App() {
           </section>
 
         )}
-
 
         {/* ===================================================
             RESULTS
@@ -283,15 +283,11 @@ function App() {
 
               </div>
 
-
-              <div
-                className={`risk-badge ${riskClass}`}
-              >
+              <div className={`risk-badge ${riskClass}`}>
                 {riskLevel.toUpperCase()} RISK
               </div>
 
             </section>
-
 
             {/* =================================================
                 STAT CARDS
@@ -301,9 +297,7 @@ function App() {
 
               {/* RISK */}
 
-              <div
-                className={`stat-card risk-card ${riskClass}`}
-              >
+              <div className={`stat-card risk-card ${riskClass}`}>
 
                 <div className="stat-icon">
                   ⚠
@@ -311,9 +305,7 @@ function App() {
 
                 <div>
 
-                  <p>
-                    Risk Score
-                  </p>
+                  <p>Risk Score</p>
 
                   <strong>
                     {riskScore}/100
@@ -327,7 +319,6 @@ function App() {
 
               </div>
 
-
               {/* ML */}
 
               <div className="stat-card">
@@ -338,28 +329,22 @@ function App() {
 
                 <div>
 
-                  <p>
-                    ML Prediction
-                  </p>
+                  <p>ML Prediction</p>
 
                   <strong className="prediction">
                     {mlPrediction.toUpperCase()}
                   </strong>
 
                   <span>
-
-                    {mlConfidence !== undefined
-                      ? `${(
-                          mlConfidence * 100
-                        ).toFixed(1)}% model confidence`
+                    {typeof mlConfidence === "number" &&
+                    Number.isFinite(mlConfidence)
+                      ? `${(mlConfidence * 100).toFixed(1)}% model confidence`
                       : "Confidence unavailable"}
-
                   </span>
 
                 </div>
 
               </div>
-
 
               {/* THREAT INTELLIGENCE */}
 
@@ -371,31 +356,20 @@ function App() {
 
                 <div>
 
-                  <p>
-                    Threat Intelligence
-                  </p>
+                  <p>Threat Intelligence</p>
 
                   <strong>
-                    {result.threat_intelligence
-                      ?.threat_score ?? 0}
-                    /100
+                    {result.threat_intelligence?.threat_score ?? 0}/100
                   </strong>
 
                   <span>
-
-                    {(
-                      result.threat_intelligence
-                        ?.threat_level ||
-                      "low"
-                    ).toUpperCase()}{" "}
+                    {(result.threat_intelligence?.threat_level || "low").toUpperCase()}{" "}
                     indicator level
-
                   </span>
 
                 </div>
 
               </div>
-
 
               {/* DOMAIN */}
 
@@ -407,25 +381,18 @@ function App() {
 
                 <div>
 
-                  <p>
-                    Domain Status
-                  </p>
+                  <p>Domain Status</p>
 
                   <strong>
-
-                    {result.domain_analysis
-                      ?.domain_exists
+                    {result.domain_analysis?.domain_exists === true
                       ? "RESOLVED"
-                      : "NOT FOUND"}
-
+                      : result.domain_analysis?.domain_exists === false
+                      ? "NOT FOUND"
+                      : "UNKNOWN"}
                   </strong>
 
                   <span>
-
-                    {result.domain_analysis
-                      ?.ip_address_count ?? 0}{" "}
-                    IP address(es)
-
+                    {result.domain_analysis?.ip_address_count ?? 0} IP address(es)
                   </span>
 
                 </div>
@@ -434,13 +401,11 @@ function App() {
 
             </section>
 
-
             {/* =================================================
                 ANALYSIS GRID
             ================================================= */}
 
             <section className="dashboard-grid">
-
 
               {/* URL ANALYSIS */}
 
@@ -454,30 +419,23 @@ function App() {
                       🔗
                     </span>
 
-                    <h3>
-                      URL Analysis
-                    </h3>
+                    <h3>URL Analysis</h3>
 
                   </div>
 
                 </div>
 
-
                 <div className="detail-list">
 
                   <Detail
                     label="URL Length"
-                    value={
-                      result.url_analysis
-                        ?.raw_url_length
-                    }
+                    value={result.url_analysis?.raw_url_length}
                   />
 
                   <Detail
                     label="HTTPS"
                     value={
-                      result.url_analysis
-                        ?.https === 1
+                      result.url_analysis?.https === 1
                         ? "Enabled"
                         : "Not detected"
                     }
@@ -485,33 +443,22 @@ function App() {
 
                   <Detail
                     label="Hyphens"
-                    value={
-                      result.url_analysis
-                        ?.hyphen_count
-                    }
+                    value={result.url_analysis?.hyphen_count}
                   />
 
                   <Detail
                     label="Subdomains"
-                    value={
-                      result.url_analysis
-                        ?.subdomain_count
-                    }
+                    value={result.url_analysis?.subdomain_count}
                   />
 
                   <Detail
                     label="Suspicious Keywords"
-                    value={
-                      result.url_analysis
-                        ?.suspicious_keywords
-                        ?.length || 0
-                    }
+                    value={result.url_analysis?.suspicious_keywords?.length || 0}
                   />
 
                 </div>
 
               </div>
-
 
               {/* DOMAIN / DNS */}
 
@@ -525,59 +472,50 @@ function App() {
                       🌐
                     </span>
 
-                    <h3>
-                      Domain & DNS
-                    </h3>
+                    <h3>Domain & DNS</h3>
 
                   </div>
 
                 </div>
 
-
                 <div className="detail-list">
 
                   <Detail
                     label="Hostname"
-                    value={
-                      result.domain_analysis
-                        ?.hostname ||
-                      "Unknown"
-                    }
+                    value={result.domain_analysis?.hostname || "Unknown"}
                   />
 
                   <Detail
                     label="DNS Record"
                     value={
-                      result.domain_analysis
-                        ?.dns_record
+                      result.domain_analysis?.dns_record === true
                         ? "Detected"
-                        : "Not detected"
+                        : result.domain_analysis?.dns_record === false
+                        ? "Not detected"
+                        : "Unknown"
                     }
                   />
 
                   <Detail
                     label="Domain Exists"
                     value={
-                      result.domain_analysis
-                        ?.domain_exists
+                      result.domain_analysis?.domain_exists === true
                         ? "Yes"
-                        : "No"
+                        : result.domain_analysis?.domain_exists === false
+                        ? "No"
+                        : "Unknown"
                     }
                   />
 
                   <Detail
                     label="IP Addresses"
-                    value={
-                      result.domain_analysis
-                        ?.ip_address_count ?? 0
-                    }
+                    value={result.domain_analysis?.ip_address_count ?? 0}
                   />
 
                   <Detail
                     label="Page Reachable"
                     value={
-                      result.html_analysis
-                        ?.page_reachable
+                      result.html_analysis?.page_reachable === true
                         ? "Yes"
                         : "No"
                     }
@@ -586,7 +524,6 @@ function App() {
                 </div>
 
               </div>
-
 
               {/* THREAT INTELLIGENCE */}
 
@@ -600,44 +537,31 @@ function App() {
                       🛡
                     </span>
 
-                    <h3>
-                      Threat Intelligence
-                    </h3>
+                    <h3>Threat Intelligence</h3>
 
                   </div>
 
-
                   <span
                     className={`mini-badge ${
-                      result.threat_intelligence
-                        ?.threat_level
+                      result.threat_intelligence?.threat_level || "low"
                     }`}
                   >
-                    {(
-                      result.threat_intelligence
-                        ?.threat_level ||
-                      "low"
-                    ).toUpperCase()}
+                    {(result.threat_intelligence?.threat_level || "low").toUpperCase()}
                   </span>
 
                 </div>
-
 
                 <div className="threat-score">
 
                   <div className="score-circle">
 
                     <span>
-                      {result.threat_intelligence
-                        ?.threat_score ?? 0}
+                      {result.threat_intelligence?.threat_score ?? 0}
                     </span>
 
-                    <small>
-                      /100
-                    </small>
+                    <small>/100</small>
 
                   </div>
-
 
                   <div>
 
@@ -646,38 +570,27 @@ function App() {
                     </h4>
 
                     <p>
-
-                      {result.threat_intelligence
-                        ?.suspicious_keyword_count ??
-                        0}{" "}
-                      suspicious keyword(s)
-                      detected.
-
+                      {result.threat_intelligence?.suspicious_keyword_count ?? 0}{" "}
+                      suspicious keyword(s) detected.
                     </p>
 
                   </div>
 
                 </div>
 
-
                 <div className="keyword-list">
 
-                  {(
-                    result.threat_intelligence
-                      ?.suspicious_keywords ||
-                    []
-                  ).map((keyword) => (
-
-                    <span key={keyword}>
-                      {keyword}
-                    </span>
-
-                  ))}
+                  {(result.threat_intelligence?.suspicious_keywords || []).map(
+                    (keyword) => (
+                      <span key={keyword}>
+                        {keyword}
+                      </span>
+                    )
+                  )}
 
                 </div>
 
               </div>
-
 
               {/* MACHINE LEARNING */}
 
@@ -691,33 +604,21 @@ function App() {
                       🤖
                     </span>
 
-                    <h3>
-                      Machine Learning
-                    </h3>
+                    <h3>Machine Learning</h3>
 
                   </div>
 
                 </div>
 
-
                 <div className="ml-result">
 
                   <div
                     className={`ml-indicator ${
-                      mlPrediction ===
-                      "phishing"
-                        ? "danger"
-                        : "safe"
+                      mlPrediction === "phishing" ? "danger" : "safe"
                     }`}
                   >
-
-                    {mlPrediction ===
-                    "phishing"
-                      ? "!"
-                      : "✓"}
-
+                    {mlPrediction === "phishing" ? "!" : "✓"}
                   </div>
-
 
                   <div>
 
@@ -726,22 +627,19 @@ function App() {
                     </h4>
 
                     <p>
-                      Random Forest
-                      classification result.
+                      Random Forest classification result.
                     </p>
 
-
-                    {mlConfidence !==
-                      undefined && (
+                    {typeof mlConfidence === "number" &&
+                    Number.isFinite(mlConfidence) &&
+                    mlConfidence >= 0 &&
+                    mlConfidence <= 1 && (
 
                       <div className="confidence-bar">
 
                         <div
                           style={{
-                            width: `${
-                              mlConfidence *
-                              100
-                            }%`,
+                            width: `${mlConfidence * 100}%`,
                           }}
                         ></div>
 
@@ -753,21 +651,80 @@ function App() {
 
                 </div>
 
+                {/* PROBABILITY BREAKDOWN */}
+
+                <div
+                  style={{
+                    marginTop: "22px",
+                    paddingTop: "18px",
+                    borderTop: "1px solid rgba(255,255,255,0.07)",
+                  }}
+                >
+
+                  <h4
+                    style={{
+                      margin: "0 0 5px",
+                      fontSize: "13px",
+                    }}
+                  >
+                    Prediction Probability Breakdown
+                  </h4>
+
+                  <p
+                    style={{
+                      margin: "0 0 16px",
+                      color: "#748198",
+                      fontSize: "10px",
+                    }}
+                  >
+                    Random Forest class probability estimates
+                  </p>
+
+                  {hasProbabilityBreakdown ? (
+
+                    <>
+
+                      <ProbabilityBar
+                        label="Phishing"
+                        probability={phishingProbability}
+                        color="#ff7180"
+                      />
+
+                      <ProbabilityBar
+                        label="Legitimate"
+                        probability={legitimateProbability}
+                        color="#42cfa5"
+                      />
+
+                    </>
+
+                  ) : (
+
+                    <p
+                      style={{
+                        color: "#748198",
+                        fontSize: "11px",
+                      }}
+                    >
+                      Probability breakdown is unavailable for this result.
+                    </p>
+
+                  )}
+
+                </div>
 
                 <div className="model-note">
 
-                  Model confidence represents
-                  the Random Forest prediction
-                  probability and is not a
-                  guaranteed probability of
-                  correctness.
+                  Model confidence represents the Random Forest's
+                  estimated probability for its predicted class.
+                  These estimates are not calibrated guarantees
+                  of real-world correctness.
 
                 </div>
 
               </div>
 
             </section>
-
 
             {/* =================================================
                 EXPLAINABLE AI
@@ -785,13 +742,10 @@ function App() {
 
                   <div>
 
-                    <h3>
-                      Explainable AI
-                    </h3>
+                    <h3>Explainable AI</h3>
 
                     <p>
-                      Why the system produced
-                      this assessment
+                      Why the system produced this assessment
                     </p>
 
                   </div>
@@ -800,27 +754,17 @@ function App() {
 
               </div>
 
-
               <div className="summary-box">
 
                 <strong>
-
-                  {result.explanation
-                    ?.summary ||
-                    "Analysis completed."}
-
+                  {result.explanation?.summary || "Analysis completed."}
                 </strong>
 
               </div>
 
-
               <div className="evidence-grid">
 
-                {(
-                  result.explanation
-                    ?.observed_evidence ||
-                  []
-                ).map(
+                {(result.explanation?.observed_evidence || []).map(
                   (item, index) => (
 
                     <div
@@ -840,21 +784,13 @@ function App() {
                         {item.explanation}
                       </p>
 
-
-                      {item.value !==
-                        undefined && (
+                      {item.value !== undefined && (
 
                         <div className="evidence-value">
 
-                          {Array.isArray(
-                            item.value
-                          )
-                            ? item.value.join(
-                                ", "
-                              )
-                            : String(
-                                item.value
-                              )}
+                          {Array.isArray(item.value)
+                            ? item.value.join(", ")
+                            : String(item.value)}
 
                         </div>
 
@@ -869,13 +805,11 @@ function App() {
 
             </section>
 
-
             {/* =================================================
                 POSITIVE + WARNINGS
             ================================================= */}
 
             <section className="two-column">
-
 
               {/* POSITIVE */}
 
@@ -889,29 +823,20 @@ function App() {
                       ✓
                     </span>
 
-                    <h3>
-                      Positive Indicators
-                    </h3>
+                    <h3>Positive Indicators</h3>
 
                   </div>
 
                 </div>
 
-
                 <div className="indicator-list positive">
 
-                  {(
-                    result.explanation
-                      ?.positive_indicators ||
-                    []
-                  ).map(
+                  {(result.explanation?.positive_indicators || []).map(
                     (item, index) => (
 
                       <div key={index}>
 
-                        <span>
-                          ✓
-                        </span>
+                        <span>✓</span>
 
                         <div>
 
@@ -934,7 +859,6 @@ function App() {
 
               </div>
 
-
               {/* WARNINGS */}
 
               <div className="panel">
@@ -947,53 +871,35 @@ function App() {
                       ⚠
                     </span>
 
-                    <h3>
-                      Warnings & Limitations
-                    </h3>
+                    <h3>Warnings & Limitations</h3>
 
                   </div>
 
                 </div>
 
-
                 <div className="indicator-list warning">
 
                   {(
-                    result.explanation
-                      ?.warnings ||
-                    result.risk_assessment
-                      ?.warnings ||
+                    result.explanation?.warnings ||
+                    result.risk_assessment?.warnings ||
                     []
-                  ).map(
-                    (warning, index) => (
+                  ).map((warning, index) => (
 
-                      <div key={index}>
+                    <div key={index}>
 
-                        <span>
-                          !
-                        </span>
+                      <span>!</span>
 
-                        <div>
-
-                          <p>
-                            {warning}
-                          </p>
-
-                        </div>
-
+                      <div>
+                        <p>{warning}</p>
                       </div>
 
-                    )
-                  )}
+                    </div>
+
+                  ))}
 
                 </div>
 
-
-                {(
-                  result.explanation
-                    ?.unavailable_features ||
-                  []
-                ).length > 0 && (
+                {(result.explanation?.unavailable_features || []).length > 0 && (
 
                   <div className="unavailable">
 
@@ -1002,11 +908,7 @@ function App() {
                     </strong>
 
                     <p>
-
-                      {result.explanation
-                        .unavailable_features
-                        .join(", ")}
-
+                      {result.explanation.unavailable_features.join(", ")}
                     </p>
 
                   </div>
@@ -1016,7 +918,6 @@ function App() {
               </div>
 
             </section>
-
 
             {/* =================================================
                 FEATURE IMPORTANCE
@@ -1035,13 +936,11 @@ function App() {
                   <div>
 
                     <h3>
-                      Global Model Feature
-                      Importance
+                      Global Model Feature Importance
                     </h3>
 
                     <p>
-                      Top features used by
-                      the trained Random Forest
+                      Top features used by the trained Random Forest
                     </p>
 
                   </div>
@@ -1050,13 +949,10 @@ function App() {
 
               </div>
 
-
               <div className="importance-list">
 
                 {(
-                  result.explanation
-                    ?.global_model_feature_importance ||
-                  []
+                  result.explanation?.global_model_feature_importance || []
                 ).map((item) => (
 
                   <div
@@ -1071,30 +967,23 @@ function App() {
                       </strong>
 
                       <span>
-                        {(
-                          item.importance * 100
-                        ).toFixed(2)}
-                        %
+                        {(item.importance * 100).toFixed(2)}%
                       </span>
 
                     </div>
-
 
                     <div className="importance-bar">
 
                       <div
                         style={{
                           width: `${Math.min(
-                            item.importance *
-                              100 *
-                              2.5,
+                            item.importance * 100 * 2.5,
                             100
                           )}%`,
                         }}
                       ></div>
 
                     </div>
-
 
                     <p>
                       {item.description}
@@ -1112,7 +1001,6 @@ function App() {
 
         )}
 
-
         {/* ===================================================
             EMPTY STATE
         =================================================== */}
@@ -1123,55 +1011,44 @@ function App() {
 
             <div className="feature">
 
-              <span>
-                🔍
-              </span>
+              <span>🔍</span>
 
               <h3>
                 Multi-Layer Analysis
               </h3>
 
               <p>
-                URL, DNS, webpage and
-                threat indicators are
+                URL, DNS, webpage and threat indicators are
                 analyzed together.
               </p>
 
             </div>
 
-
             <div className="feature">
 
-              <span>
-                🤖
-              </span>
+              <span>🤖</span>
 
               <h3>
                 Machine Learning
               </h3>
 
               <p>
-                Random Forest classification
-                helps identify suspicious
-                websites.
+                Random Forest classification helps identify
+                suspicious websites.
               </p>
 
             </div>
 
-
             <div className="feature">
 
-              <span>
-                🧠
-              </span>
+              <span>🧠</span>
 
               <h3>
                 Explainable AI
               </h3>
 
               <p>
-                Understand the evidence
-                behind the security
+                Understand the evidence behind the security
                 assessment.
               </p>
 
@@ -1183,7 +1060,6 @@ function App() {
 
       </main>
 
-
       {/* =====================================================
           FOOTER
       ===================================================== */}
@@ -1191,8 +1067,7 @@ function App() {
       <footer>
 
         <p>
-          Zero-Day Phishing Detector •
-          AI-powered cybersecurity research project
+          Zero-Day Phishing Detector • AI-powered cybersecurity research project
         </p>
 
         <p className="copyright">
@@ -1200,6 +1075,62 @@ function App() {
         </p>
 
       </footer>
+
+    </div>
+  );
+}
+
+
+// ============================================================
+// PROBABILITY BAR COMPONENT
+// ============================================================
+
+function ProbabilityBar({ label, probability, color }) {
+  const percentage = probability * 100;
+
+  return (
+    <div style={{ marginBottom: "15px" }}>
+
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          marginBottom: "7px",
+          fontSize: "11px",
+        }}
+      >
+
+        <strong style={{ color: "#cbd5e1" }}>
+          {label}
+        </strong>
+
+        <strong style={{ color }}>
+          {percentage.toFixed(1)}%
+        </strong>
+
+      </div>
+
+      <div
+        style={{
+          width: "100%",
+          height: "8px",
+          overflow: "hidden",
+          borderRadius: "10px",
+          background: "rgba(255,255,255,0.07)",
+        }}
+      >
+
+        <div
+          style={{
+            width: `${percentage}%`,
+            height: "100%",
+            borderRadius: "10px",
+            background: color,
+            transition: "width 0.4s ease",
+          }}
+        />
+
+      </div>
 
     </div>
   );

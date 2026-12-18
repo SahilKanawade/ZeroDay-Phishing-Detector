@@ -1,91 +1,76 @@
+
 from urllib.parse import urlparse
 import socket
 
 
 def analyze_domain(url: str):
     """
-    Analyze domain and DNS information for a URL.
+    Analyze hostname and DNS resolution.
 
-    This is a passive analysis only:
-    - extracts the hostname
-    - checks DNS resolution
-    - gets resolved IP addresses
-    - checks whether DNS records exist
-    - identifies the hostname
+    DNS status:
+    - resolved: hostname successfully resolved.
+    - not_resolved: DNS explicitly reports that the hostname
+      does not exist.
+    - unknown: DNS lookup failed for another reason.
+
+    A temporary DNS/network failure must not be treated as
+    proof that a domain does not exist.
     """
-
-    # ---------------------------------------------------------
-    # Parse URL
-    # ---------------------------------------------------------
 
     if not url.startswith(("http://", "https://")):
         url = "http://" + url
 
     parsed = urlparse(url)
-
     hostname = parsed.hostname or ""
-
-    # ---------------------------------------------------------
-    # Basic result
-    # ---------------------------------------------------------
 
     result = {
         "hostname": hostname,
-        "domain_exists": False,
-        "dns_record": False,
+        "domain_exists": None,
+        "dns_record": None,
         "ip_addresses": [],
         "ip_address_count": 0,
         "dns_error": None,
+        "dns_status": "unknown",
     }
-
-    # ---------------------------------------------------------
-    # Invalid hostname
-    # ---------------------------------------------------------
 
     if not hostname:
         result["dns_error"] = "No hostname found"
         return result
 
-    # ---------------------------------------------------------
-    # DNS lookup
-    # ---------------------------------------------------------
-
     try:
+        addresses = socket.getaddrinfo(hostname, None)
 
-        addresses = socket.getaddrinfo(
-            hostname,
-            None
-        )
-
-        ip_addresses = set()
-
-        for address in addresses:
-
-            ip = address[4][0]
-
-            if ip:
-                ip_addresses.add(ip)
+        ip_addresses = {
+            address[4][0]
+            for address in addresses
+            if address and address[4] and address[4][0]
+        }
 
         result["ip_addresses"] = sorted(ip_addresses)
-
-        result["ip_address_count"] = len(
-            ip_addresses
-        )
+        result["ip_address_count"] = len(ip_addresses)
 
         if ip_addresses:
             result["domain_exists"] = True
             result["dns_record"] = True
+            result["dns_status"] = "resolved"
+        else:
+            result["domain_exists"] = None
+            result["dns_record"] = None
+            result["dns_status"] = "unknown"
+            result["dns_error"] = "DNS returned no IP addresses"
 
     except socket.gaierror as error:
-
         result["dns_error"] = str(error)
+
+        if error.errno == socket.EAI_NONAME:
+            result["domain_exists"] = False
+            result["dns_record"] = False
+            result["dns_status"] = "not_resolved"
+        else:
+            result["dns_status"] = "unknown"
 
     except Exception as error:
-
         result["dns_error"] = str(error)
-
-    # ---------------------------------------------------------
-    # Return result
-    # ---------------------------------------------------------
+        result["dns_status"] = "unknown"
 
     return result

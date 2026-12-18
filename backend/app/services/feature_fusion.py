@@ -1,3 +1,4 @@
+
 def build_model_features(
     url_features,
     domain_features,
@@ -7,8 +8,8 @@ def build_model_features(
     Combine URL, domain/DNS and HTML analysis
     into the 30 features expected by the trained model.
 
-    Unknown/unavailable HTML features are represented as 0
-    instead of being treated as legitimate or suspicious.
+    Unavailable features are represented as 0,
+    rather than being treated as legitimate or suspicious.
     """
 
     features = {}
@@ -61,26 +62,21 @@ def build_model_features(
         "abnormal_url", 0
     )
 
-
     # ==========================================================
     # 2. DNS / DOMAIN FEATURE
     # ==========================================================
 
     if domain_features.get("dns_record") is True:
-
         features["dnsrecord"] = 1
 
     elif domain_features.get("dns_record") is False:
-
         features["dnsrecord"] = -1
 
     else:
-
         features["dnsrecord"] = 0
 
-
     # ==========================================================
-    # 3. CHECK WHETHER HTML PAGE WAS ACTUALLY ANALYZED
+    # 3. HTML AVAILABILITY
     # ==========================================================
 
     page_reachable = html_features.get(
@@ -88,37 +84,38 @@ def build_model_features(
         False
     )
 
+    # Backward compatibility:
+    # Older HTML analyzer results may not contain html_analyzed.
+    html_analyzed = html_features.get(
+        "html_analyzed",
+        page_reachable
+    )
+
+    html_available = (
+        page_reachable is True
+        and html_analyzed is True
+    )
 
     # ==========================================================
     # 4. HTML FEATURES
     # ==========================================================
 
-    if not page_reachable:
+    if not html_available:
 
-        # The webpage could not be fetched.
-        # Therefore these properties are UNKNOWN,
-        # not automatically legitimate or suspicious.
+        # HTML could not be successfully analyzed.
+        # Unknown values must not be interpreted as
+        # legitimate or suspicious.
 
         features["favicon"] = 0
-
         features["request_url"] = 0
-
         features["url_of_anchor"] = 0
-
         features["links_in_tags"] = 0
-
         features["sfh"] = 0
-
         features["submitting_to_email"] = 0
-
         features["redirect"] = 0
-
         features["on_mouseover"] = 0
-
         features["rightclick"] = 0
-
         features["popupwindow"] = 0
-
         features["iframe"] = 0
 
     else:
@@ -127,17 +124,10 @@ def build_model_features(
         # FAVICON
         # ------------------------------------------------------
 
-        if html_features.get(
-            "favicon_present",
-            False
-        ):
-
+        if html_features.get("favicon_present", False):
             features["favicon"] = 1
-
         else:
-
             features["favicon"] = -1
-
 
         # ------------------------------------------------------
         # REQUEST URL
@@ -149,17 +139,13 @@ def build_model_features(
         )
 
         if external_resource_percentage <= 22:
-
             features["request_url"] = 1
 
         elif external_resource_percentage <= 61:
-
             features["request_url"] = 0
 
         else:
-
             features["request_url"] = -1
-
 
         # ------------------------------------------------------
         # URL OF ANCHOR
@@ -171,17 +157,13 @@ def build_model_features(
         )
 
         if anchor_percentage <= 31:
-
             features["url_of_anchor"] = 1
 
         elif anchor_percentage <= 67:
-
             features["url_of_anchor"] = 0
 
         else:
-
             features["url_of_anchor"] = -1
-
 
         # ------------------------------------------------------
         # LINKS IN TAGS
@@ -193,56 +175,36 @@ def build_model_features(
         )
 
         if tag_percentage <= 17:
-
             features["links_in_tags"] = 1
 
         elif tag_percentage <= 81:
-
             features["links_in_tags"] = 0
 
         else:
-
             features["links_in_tags"] = -1
-
 
         # ------------------------------------------------------
         # SFH
         # ------------------------------------------------------
 
-        if html_features.get(
-            "external_form_actions",
-            0
-        ) > 0:
-
+        if html_features.get("external_form_actions", 0) > 0:
             features["sfh"] = -1
 
-        elif html_features.get(
-            "forms",
-            0
-        ) > 0:
-
+        elif html_features.get("forms", 0) > 0:
             features["sfh"] = 1
 
         else:
-
             features["sfh"] = 0
-
 
         # ------------------------------------------------------
         # SUBMITTING TO EMAIL
         # ------------------------------------------------------
 
-        if html_features.get(
-            "email_form_actions",
-            0
-        ) > 0:
-
+        if html_features.get("email_form_actions", 0) > 0:
             features["submitting_to_email"] = -1
 
         else:
-
             features["submitting_to_email"] = 1
-
 
         # ------------------------------------------------------
         # REDIRECT
@@ -264,107 +226,68 @@ def build_model_features(
                 original_url.rstrip("/")
                 != final_url.rstrip("/")
             ):
-
                 features["redirect"] = 1
 
             else:
-
                 features["redirect"] = 0
 
         else:
-
             features["redirect"] = 0
-
 
         # ------------------------------------------------------
         # ON MOUSEOVER
         # ------------------------------------------------------
 
-        if html_features.get(
-            "onmouseover_present",
-            False
-        ):
-
+        if html_features.get("onmouseover_present", False):
             features["on_mouseover"] = -1
 
         else:
-
             features["on_mouseover"] = 1
-
 
         # ------------------------------------------------------
         # RIGHT CLICK
         # ------------------------------------------------------
 
-        if html_features.get(
-            "rightclick_blocking",
-            False
-        ):
-
+        if html_features.get("rightclick_blocking", False):
             features["rightclick"] = -1
 
         else:
-
             features["rightclick"] = 1
-
 
         # ------------------------------------------------------
         # POPUP WINDOW
         # ------------------------------------------------------
 
-        if html_features.get(
-            "popup_behavior",
-            False
-        ):
-
+        if html_features.get("popup_behavior", False):
             features["popupwindow"] = -1
 
         else:
-
             features["popupwindow"] = 1
-
 
         # ------------------------------------------------------
         # IFRAME
         # ------------------------------------------------------
 
-        if html_features.get(
-            "iframe_count",
-            0
-        ) > 0:
-
+        if html_features.get("iframe_count", 0) > 0:
             features["iframe"] = -1
 
         else:
-
             features["iframe"] = 1
-
 
     # ==========================================================
     # 5. EXTERNAL INTELLIGENCE FEATURES
     # ==========================================================
-    #
+
     # These features are not implemented yet.
-    #
-    # 0 means UNKNOWN / NOT AVAILABLE.
-    #
-    # They will be implemented in the next stage.
-    # ==========================================================
+    # Zero represents unavailable information.
 
     features["domain_registration_length"] = 0
-
     features["age_of_domain"] = 0
-
     features["web_traffic"] = 0
-
     features["page_rank"] = 0
-
     features["google_index"] = 0
-
     features["links_pointing_to_page"] = 0
-
     features["statistical_report"] = 0
-
 
     # ==========================================================
     # 6. RETURN FINAL 30-FEATURE VECTOR
