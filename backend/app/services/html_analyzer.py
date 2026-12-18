@@ -1,19 +1,33 @@
 
-import ipaddress
 import socket
-from urllib.parse import urljoin, urlparse
+import re
+import time
+from urllib.parse import (
+    urljoin,
+    urlparse,
+    urlsplit,
+    urlunsplit,
+    parse_qsl,
+    urlencode,
+)
 
 import requests
 from bs4 import BeautifulSoup
 
+from backend.app.services.pinned_transport import (
+    PinnedIPAdapter,
+    resolve_public_addresses,
+)
+
 
 REQUEST_TIMEOUT = 8
+FETCH_TOTAL_TIMEOUT = 20
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_REDIRECTS = 5
+MAX_URL_LENGTH = 4096
 
 ALLOWED_SCHEMES = {"http", "https"}
 ALLOWED_PORTS = {80, 443}
-
 REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 
 USER_AGENT = (
@@ -26,26 +40,102 @@ USER_AGENT = (
 
 
 # ==========================================================
-# 1. URL AND NETWORK VALIDATION
+# 1. URL SANITIZATION
 # ==========================================================
 
-def validate_target_url(url: str):
-    """
-    Validate a URL before making an outbound request.
+def sanitize_url(url):
+    """Remove credentials, query values and fragments from output."""
 
-    Only public HTTP/HTTPS destinations are accepted.
+    try:
+        parsed = urlsplit(str(url))
+        hostname = parsed.hostname or ""
+
+        if ":" in hostname and not hostname.startswith("["):
+            hostname = f"[{hostname}]"
+
+        try:
+            port = parsed.port
+        except ValueError:
+            return "[INVALID_URL]"
+
+        netloc = hostname
+
+        if port is not None:
+            netloc = f"{netloc}:{port}"
+
+        query = urlencode([
+            (key, "[REDACTED]")
+            for key, _ in parse_qsl(
+                parsed.query,
+                keep_blank_values=True,
+                max_num_fields=100,
+            )
+        ])
+
+        return urlunsplit((
+            parsed.scheme.lower(),
+            netloc,
+            parsed.path,
+            query,
+            "[REDACTED]" if parsed.fragment else "",
+        ))
+
+    except (ValueError, TypeError):
+        return "[INVALID_URL]"
+
+
+def get_hostname(url):
+    try:
+        return (urlsplit(url).hostname or "").rstrip(".").lower()
+    except (ValueError, TypeError):
+        return ""
+
+
+def safe_urljoin(base_url, reference):
+    """Safely resolve a possibly malformed HTML URL reference."""
+
+    if not isinstance(base_url, str) or not isinstance(reference, str):
+        return None
+
+    try:
+        return urljoin(base_url, reference)
+    except (ValueError, TypeError, UnicodeError):
+        return None
+
+
+# ==========================================================
+# 2. URL AND NETWORK VALIDATION
+# ==========================================================
+
+def validate_target_url(url):
+    """
+    Only allow public HTTP/HTTPS destinations.
+
+    Every redirect destination is validated independently.
+    All resolved IP addresses must be globally routable.
     """
 
     try:
-        parsed = urlparse(url)
+        if not isinstance(url, str) or not url:
+            return False, "Invalid URL"
 
-        if parsed.scheme.lower() not in ALLOWED_SCHEMES:
+        if len(url) > MAX_URL_LENGTH:
+            return False, "URL exceeds maximum length"
+
+        if any(ord(char) < 32 or ord(char) == 127 for char in url):
+            return False, "URL contains control characters"
+
+        parsed = urlsplit(url)
+
+        scheme = parsed.scheme.lower()
+
+        if scheme not in ALLOWED_SCHEMES:
             return False, "Only HTTP and HTTPS URLs are allowed"
 
         if not parsed.hostname:
             return False, "URL does not contain a valid hostname"
 
-        if parsed.username or parsed.password:
+        if parsed.username is not None or parsed.password is not None:
             return False, "URLs containing credentials are not allowed"
 
         hostname = parsed.hostname.rstrip(".").lower()
@@ -66,36 +156,14 @@ def validate_target_url(url: str):
         if port is not None and port not in ALLOWED_PORTS:
             return False, "This destination port is not allowed"
 
-        if not port:
-            port = 443 if parsed.scheme.lower() == "https" else 80
+        destination_port = port or (
+            443 if scheme == "https" else 80
+        )
 
-        # Check literal IP addresses directly.
         try:
-            addresses = {ipaddress.ip_address(hostname)}
-        except ValueError:
-            # Otherwise resolve the hostname.
-            try:
-                records = socket.getaddrinfo(
-                    hostname,
-                    port,
-                    type=socket.SOCK_STREAM
-                )
-
-                addresses = {
-                    ipaddress.ip_address(record[4][0])
-                    for record in records
-                }
-
-            except (socket.gaierror, OSError):
-                return False, "Hostname could not be resolved"
-
-        if not addresses:
-            return False, "No destination IP addresses found"
-
-        # Reject the hostname if ANY resolved address is non-public.
-        for address in addresses:
-            if not address.is_global:
-                return False, "Non-public network destinations are blocked"
+            resolve_public_addresses(hostname, destination_port)
+        except ValueError as exc:
+            return False, str(exc)
 
         return True, None
 
@@ -104,17 +172,92 @@ def validate_target_url(url: str):
 
 
 # ==========================================================
-# 2. SAFE WEBPAGE FETCHING
+# 3. REDIRECT INTELLIGENCE
 # ==========================================================
 
-def fetch_webpage(url: str):
+def build_redirect_metadata(chain):
+    """Create sanitized redirect evidence."""
+
+    safe_chain = [
+        sanitize_url(item)
+        for item in chain
+    ]
+
+    hostnames = [
+        get_hostname(item)
+        for item in chain
+    ]
+
+    unique_hostnames = list(dict.fromkeys(
+        hostname for hostname in hostnames if hostname
+    ))
+
+    return {
+        "redirect_chain": safe_chain,
+        "redirect_count": max(len(chain) - 1, 0),
+        "redirect_hostnames": unique_hostnames,
+        "redirect_domain_changed": len(unique_hostnames) > 1,
+        "redirect_chain_complete": True,
+    }
+
+
+# ==========================================================
+# 4. PINNED CONNECTION SESSION
+# ==========================================================
+
+def create_pinned_session(url):
     """
-    Fetch a webpage with:
-    - URL validation
-    - Manual redirect handling
-    - Destination validation at every redirect
-    - Response-size limit
-    - Request timeout
+    Create a session whose HTTP/HTTPS connections use a validated IP.
+
+    The original URL hostname remains unchanged. This preserves:
+    - HTTP Host header behavior
+    - HTTPS SNI hostname
+    - HTTPS certificate hostname verification
+
+    Environment proxies are disabled.
+    """
+
+    parsed = urlsplit(url)
+
+    scheme = parsed.scheme.lower()
+    hostname = parsed.hostname
+
+    if scheme not in ALLOWED_SCHEMES or not hostname:
+        raise ValueError("Unsupported connection URL")
+
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("Invalid connection port") from exc
+
+    port = port or (443 if scheme == "https" else 80)
+
+    addresses = resolve_public_addresses(hostname, port)
+
+    if not addresses:
+        raise ValueError("No validated destination IP addresses")
+
+    session = requests.Session()
+    session.trust_env = False
+
+    adapter = PinnedIPAdapter(addresses[0])
+    session.mount(f"{scheme}://", adapter)
+
+    return session
+
+
+# ==========================================================
+# 5. SAFE WEBPAGE FETCHING
+# ==========================================================
+
+def fetch_webpage(url):
+    """
+    Fetch a webpage with manual redirects and DNS-pinned connections.
+
+    A best-effort total time budget is shared by validation, redirects,
+    requests, and response streaming. Synchronous DNS resolution and a
+    socket read already in progress cannot be forcibly interrupted, so
+    FETCH_TOTAL_TIMEOUT is not a hard wall-clock guarantee.
     """
 
     if not isinstance(url, str) or not url.strip():
@@ -122,127 +265,197 @@ def fetch_webpage(url: str):
 
     current_url = url.strip()
 
-    if not current_url.startswith(("http://", "https://")):
+    if not re.match(r"^https?://", current_url, re.IGNORECASE):
         current_url = "https://" + current_url
-
-    session = requests.Session()
-
-    # Do not inherit environment proxy configuration.
-    session.trust_env = False
 
     headers = {
         "User-Agent": USER_AGENT,
-        "Accept": "text/html,application/xhtml+xml"
+        "Accept": "text/html,application/xhtml+xml",
     }
 
     visited_urls = set()
+    redirect_chain = []
+    deadline = time.monotonic() + FETCH_TOTAL_TIMEOUT
 
-    try:
-        for redirect_number in range(MAX_REDIRECTS + 1):
+    def remaining_time():
+        return deadline - time.monotonic()
 
-            is_valid, error = validate_target_url(current_url)
+    for redirect_number in range(MAX_REDIRECTS + 1):
 
-            if not is_valid:
+        if remaining_time() <= 0:
+            return None
+
+        is_valid, error = validate_target_url(current_url)
+
+        if not is_valid or remaining_time() <= 0:
+            return None
+
+        try:
+            parsed = urlsplit(current_url)
+
+            if parsed.scheme.lower() not in ALLOWED_SCHEMES:
                 return None
 
-            if current_url in visited_urls:
+            if not parsed.hostname:
                 return None
 
-            visited_urls.add(current_url)
-
-            try:
-                response = session.get(
-                    current_url,
-                    headers=headers,
-                    timeout=(4, REQUEST_TIMEOUT),
-                    allow_redirects=False,
-                    stream=True
-                )
-
-            except requests.RequestException:
+            if parsed.username is not None or parsed.password is not None:
                 return None
 
-            # --------------------------------------------------
-            # REDIRECT VALIDATION
-            # --------------------------------------------------
+        except (ValueError, TypeError):
+            return None
 
-            if response.status_code in REDIRECT_STATUSES:
+        loop_key = current_url.strip()
 
-                location = response.headers.get("Location")
+        if loop_key in visited_urls:
+            return None
 
-                response.close()
+        visited_urls.add(loop_key)
+        redirect_chain.append(current_url)
 
-                if not location:
-                    return None
+        session = None
 
-                if redirect_number >= MAX_REDIRECTS:
-                    return None
+        try:
+            session = create_pinned_session(current_url)
 
-                next_url = urljoin(current_url, location)
+            remaining = remaining_time()
+            if remaining <= 0:
+                session.close()
+                return None
 
-                # Validate the next destination on the next iteration.
-                current_url = next_url
-
-                continue
-
-            # --------------------------------------------------
-            # RESPONSE SIZE VALIDATION
-            # --------------------------------------------------
-
-            content_length = response.headers.get(
-                "Content-Length"
+            response = session.get(
+                current_url,
+                headers=headers,
+                timeout=(min(4, remaining), min(REQUEST_TIMEOUT, remaining)),
+                allow_redirects=False,
+                stream=True,
             )
 
-            if content_length:
-                try:
-                    if int(content_length) > MAX_RESPONSE_BYTES:
-                        response.close()
-                        return None
-                except ValueError:
-                    response.close()
-                    return None
+        except (requests.RequestException, ValueError, OSError):
+            if session is not None:
+                session.close()
+            return None
 
-            body = bytearray()
+        if remaining_time() <= 0:
+            response.close()
+            session.close()
+            return None
 
-            try:
-                for chunk in response.iter_content(
-                    chunk_size=16384
-                ):
+        # --------------------------------------------------
+        # REDIRECT
+        # --------------------------------------------------
 
-                    if not chunk:
-                        continue
+        if response.status_code in REDIRECT_STATUSES:
 
-                    body.extend(chunk)
+            location = response.headers.get("Location")
 
-                    if len(body) > MAX_RESPONSE_BYTES:
-                        response.close()
-                        return None
+            response.close()
+            session.close()
 
-            except requests.RequestException:
-                response.close()
+            if not location:
                 return None
 
-            # Store the bounded response body so existing code can
-            # continue using response.text.
-            response._content = bytes(body)
-            response._content_consumed = True
+            if redirect_number >= MAX_REDIRECTS:
+                return None
 
-            return response
+            next_url = safe_urljoin(current_url, location)
 
-        return None
+            if not next_url:
+                return None
 
-    finally:
+            try:
+                next_parsed = urlsplit(next_url)
+            except (ValueError, TypeError):
+                return None
+
+            if next_parsed.scheme.lower() not in ALLOWED_SCHEMES:
+                return None
+
+            if not next_parsed.hostname:
+                return None
+
+            if next_parsed.username is not None or next_parsed.password is not None:
+                return None
+
+            if remaining_time() <= 0:
+                return None
+
+            current_url = next_url
+            continue
+
+        # --------------------------------------------------
+        # RESPONSE SIZE
+        # --------------------------------------------------
+
+        content_length = response.headers.get("Content-Length")
+
+        if content_length:
+            try:
+                parsed_length = int(content_length)
+
+                if parsed_length < 0 or parsed_length > MAX_RESPONSE_BYTES:
+                    response.close()
+                    session.close()
+                    return None
+
+            except ValueError:
+                response.close()
+                session.close()
+                return None
+
+        body = bytearray()
+
+        try:
+            for chunk in response.iter_content(chunk_size=16384):
+
+                if remaining_time() <= 0:
+                    response.close()
+                    session.close()
+                    return None
+
+                if not chunk:
+                    continue
+
+                body.extend(chunk)
+
+                if len(body) > MAX_RESPONSE_BYTES:
+                    response.close()
+                    session.close()
+                    return None
+
+        except requests.RequestException:
+            response.close()
+            session.close()
+            return None
+
+        if remaining_time() <= 0:
+            response.close()
+            session.close()
+            return None
+
+        response._content = bytes(body)
+        response._content_consumed = True
+
+        metadata = build_redirect_metadata(redirect_chain)
+
+        response._redirect_chain = metadata["redirect_chain"]
+        response._redirect_count = metadata["redirect_count"]
+        response._redirect_hostnames = metadata["redirect_hostnames"]
+        response._redirect_domain_changed = metadata["redirect_domain_changed"]
+        response._redirect_chain_complete = True
+
         session.close()
+
+        return response
+
+    return None
 
 
 # ==========================================================
-# 3. EXTERNAL URL CHECK
+# 6. EXTERNAL URL CHECK
 # ==========================================================
 
 def is_external_url(resource_url, page_hostname):
-    """
-    Determine whether a resource belongs to another hostname.
-    """
 
     if not resource_url:
         return False
@@ -259,12 +472,12 @@ def is_external_url(resource_url, page_hostname):
 
         return resource_hostname != page_hostname.lower().rstrip(".")
 
-    except ValueError:
+    except (ValueError, TypeError):
         return False
 
 
 # ==========================================================
-# 4. DEFAULT RESULT
+# 7. DEFAULT RESULT
 # ==========================================================
 
 def create_default_result():
@@ -278,20 +491,23 @@ def create_default_result():
         "final_url": None,
         "content_type": None,
 
+        "redirect_chain": [],
+        "redirect_count": 0,
+        "redirect_hostnames": [],
+        "redirect_domain_changed": False,
+        "redirect_chain_complete": False,
+
         "page_title": "",
 
-        # Forms
         "forms": 0,
         "password_inputs": 0,
         "external_form_actions": 0,
         "email_form_actions": 0,
 
-        # Links
         "total_anchors": 0,
         "external_links": 0,
         "internal_links": 0,
 
-        # Resources
         "total_resources": 0,
         "external_resources": 0,
         "internal_resources": 0,
@@ -305,32 +521,28 @@ def create_default_result():
         "stylesheets": 0,
         "external_stylesheets": 0,
 
-        # Other HTML
         "iframe_count": 0,
         "hidden_elements": 0,
         "favicon_present": False,
 
-        # JavaScript behavior
         "onmouseover_present": False,
         "rightclick_blocking": False,
         "popup_behavior": False,
         "suspicious_javascript": False,
 
-        # UCI-style helper information
         "request_url_external_percentage": 0.0,
         "anchor_external_percentage": 0.0,
         "links_in_tags_external_percentage": 0.0,
 
-        # Error
         "html_analysis_error": None,
     }
 
 
 # ==========================================================
-# 5. HTML ANALYSIS
+# 8. HTML ANALYSIS
 # ==========================================================
 
-def analyze_html(url: str):
+def analyze_html(url):
 
     result = create_default_result()
 
@@ -344,17 +556,33 @@ def analyze_html(url: str):
         return result
 
     result["page_reachable"] = True
-
     result["status_code"] = response.status_code
-    result["final_url"] = response.url
+
+    result["final_url"] = sanitize_url(response.url)
 
     result["content_type"] = response.headers.get(
         "Content-Type",
-        ""
+        "",
+    )
+
+    result["redirect_chain"] = getattr(
+        response, "_redirect_chain", []
+    )
+    result["redirect_count"] = getattr(
+        response, "_redirect_count", 0
+    )
+    result["redirect_hostnames"] = getattr(
+        response, "_redirect_hostnames", []
+    )
+    result["redirect_domain_changed"] = getattr(
+        response, "_redirect_domain_changed", False
+    )
+    result["redirect_chain_complete"] = getattr(
+        response, "_redirect_chain_complete", False
     )
 
     # --------------------------------------------------
-    # HTTP STATUS VALIDATION
+    # HTTP STATUS
     # --------------------------------------------------
 
     if not 200 <= response.status_code < 300:
@@ -362,25 +590,19 @@ def analyze_html(url: str):
         result["html_analysis_error"] = (
             f"HTTP error: {response.status_code}"
         )
-
         result["analysis_status"] = "http_error"
-
         return result
 
     # --------------------------------------------------
-    # CONTENT TYPE VALIDATION
+    # CONTENT TYPE
     # --------------------------------------------------
 
     content_type = result["content_type"].lower()
 
     if "text/html" not in content_type:
 
-        result["html_analysis_error"] = (
-            "Response is not HTML"
-        )
-
+        result["html_analysis_error"] = "Response is not HTML"
         result["analysis_status"] = "not_html"
-
         return result
 
     # --------------------------------------------------
@@ -388,18 +610,18 @@ def analyze_html(url: str):
     # --------------------------------------------------
 
     try:
+        page_html = response.text
+
         soup = BeautifulSoup(
-            response.text,
-            "html.parser"
+            page_html,
+            "html.parser",
         )
 
     except Exception:
         result["html_analysis_error"] = (
             "Unable to parse HTML response"
         )
-
         result["analysis_status"] = "parse_error"
-
         return result
 
     parsed_page_url = urlparse(response.url)
@@ -408,10 +630,10 @@ def analyze_html(url: str):
         parsed_page_url.hostname or ""
     ).lower().rstrip(".")
 
-    page_html_lower = response.text.lower()
+    page_html_lower = page_html.lower()
 
     # --------------------------------------------------
-    # PAGE TITLE
+    # TITLE
     # --------------------------------------------------
 
     title = soup.find("title")
@@ -424,14 +646,12 @@ def analyze_html(url: str):
     # --------------------------------------------------
 
     forms = soup.find_all("form")
-
     result["forms"] = len(forms)
 
     password_inputs = soup.find_all(
         "input",
-        attrs={"type": "password"}
+        attrs={"type": "password"},
     )
-
     result["password_inputs"] = len(password_inputs)
 
     for form in forms:
@@ -447,29 +667,28 @@ def analyze_html(url: str):
             result["email_form_actions"] += 1
             continue
 
+        absolute_url = safe_urljoin(response.url, action)
+
+        if not absolute_url:
+            continue
+
         try:
-            parsed_action = urlparse(
-                urljoin(response.url, action)
-            )
-        except ValueError:
+            parsed_action = urlparse(absolute_url)
+        except (ValueError, TypeError):
             continue
 
         action_hostname = (
             parsed_action.hostname or ""
         ).lower().rstrip(".")
 
-        if (
-            action_hostname
-            and action_hostname != page_hostname
-        ):
+        if action_hostname and action_hostname != page_hostname:
             result["external_form_actions"] += 1
 
     # --------------------------------------------------
-    # ANCHOR LINKS
+    # ANCHORS
     # --------------------------------------------------
 
     anchors = soup.find_all("a")
-
     result["total_anchors"] = len(anchors)
 
     for anchor in anchors:
@@ -481,16 +700,19 @@ def analyze_html(url: str):
 
         href_lower = href.strip().lower()
 
-        if href_lower.startswith(
-            ("#", "javascript:", "mailto:", "tel:", "data:")
-        ):
+        if href_lower.startswith((
+            "#", "javascript:", "mailto:", "tel:", "data:"
+        )):
+            continue
+
+        absolute_url = safe_urljoin(response.url, href)
+
+        if not absolute_url:
             continue
 
         try:
-            parsed_link = urlparse(
-                urljoin(response.url, href)
-            )
-        except ValueError:
+            parsed_link = urlparse(absolute_url)
+        except (ValueError, TypeError):
             continue
 
         link_hostname = (
@@ -506,15 +728,12 @@ def analyze_html(url: str):
             result["external_links"] += 1
 
     valid_anchors = (
-        result["internal_links"]
-        + result["external_links"]
+        result["internal_links"] + result["external_links"]
     )
 
     if valid_anchors:
         result["anchor_external_percentage"] = (
-            result["external_links"]
-            / valid_anchors
-            * 100
+            result["external_links"] / valid_anchors * 100
         )
 
     # --------------------------------------------------
@@ -522,7 +741,6 @@ def analyze_html(url: str):
     # --------------------------------------------------
 
     images = soup.find_all("img")
-
     result["images"] = len(images)
 
     for image in images:
@@ -532,9 +750,9 @@ def analyze_html(url: str):
         if not src:
             continue
 
-        try:
-            absolute_url = urljoin(response.url, src)
-        except ValueError:
+        absolute_url = safe_urljoin(response.url, src)
+
+        if not absolute_url:
             continue
 
         if is_external_url(absolute_url, page_hostname):
@@ -545,7 +763,6 @@ def analyze_html(url: str):
     # --------------------------------------------------
 
     scripts = soup.find_all("script")
-
     result["scripts"] = len(scripts)
 
     for script in scripts:
@@ -555,9 +772,9 @@ def analyze_html(url: str):
         if not src:
             continue
 
-        try:
-            absolute_url = urljoin(response.url, src)
-        except ValueError:
+        absolute_url = safe_urljoin(response.url, src)
+
+        if not absolute_url:
             continue
 
         if is_external_url(absolute_url, page_hostname):
@@ -572,11 +789,13 @@ def analyze_html(url: str):
         attrs={
             "rel": lambda value:
             value and "stylesheet" in [
-                item.lower() for item in (
-                    value if isinstance(value, list) else value.split()
+                item.lower()
+                for item in (
+                    value if isinstance(value, list)
+                    else value.split()
                 )
-            ]
-        }
+            ],
+        },
     )
 
     result["stylesheets"] = len(stylesheet_links)
@@ -588,9 +807,9 @@ def analyze_html(url: str):
         if not href:
             continue
 
-        try:
-            absolute_url = urljoin(response.url, href)
-        except ValueError:
+        absolute_url = safe_urljoin(response.url, href)
+
+        if not absolute_url:
             continue
 
         if is_external_url(absolute_url, page_hostname):
@@ -617,14 +836,12 @@ def analyze_html(url: str):
 
     result["internal_resources"] = max(
         total_resources - external_resources,
-        0
+        0,
     )
 
     if total_resources:
         result["request_url_external_percentage"] = (
-            external_resources
-            / total_resources
-            * 100
+            external_resources / total_resources * 100
         )
 
     # --------------------------------------------------
@@ -651,15 +868,14 @@ def analyze_html(url: str):
         if not resource_url:
             continue
 
+        absolute_url = safe_urljoin(response.url, resource_url)
+
+        if not absolute_url:
+            continue
+
         try:
-            absolute_url = urljoin(
-                response.url,
-                resource_url
-            )
-
             parsed_resource = urlparse(absolute_url)
-
-        except ValueError:
+        except (ValueError, TypeError):
             continue
 
         resource_hostname = (
@@ -685,9 +901,7 @@ def analyze_html(url: str):
     # IFRAMES
     # --------------------------------------------------
 
-    iframes = soup.find_all("iframe")
-
-    result["iframe_count"] = len(iframes)
+    result["iframe_count"] = len(soup.find_all("iframe"))
 
     # --------------------------------------------------
     # FAVICON
@@ -700,9 +914,7 @@ def analyze_html(url: str):
         if isinstance(rel, str):
             rel = rel.split()
 
-        rel_values = [
-            item.lower() for item in rel
-        ]
+        rel_values = [item.lower() for item in rel]
 
         if "icon" in rel_values:
             result["favicon_present"] = True
@@ -727,7 +939,7 @@ def analyze_html(url: str):
         "event.button == 2",
         "event.button==2",
         "event.which == 3",
-        "event.which==3"
+        "event.which==3",
     ]
 
     result["rightclick_blocking"] = any(
@@ -742,7 +954,7 @@ def analyze_html(url: str):
     popup_patterns = [
         "window.open(",
         "window.open (",
-        "showmodaldialog"
+        "showmodaldialog",
     ]
 
     result["popup_behavior"] = any(
@@ -754,11 +966,9 @@ def analyze_html(url: str):
     # HIDDEN ELEMENTS
     # --------------------------------------------------
 
-    hidden_elements = soup.find_all(
-        attrs={"type": "hidden"}
+    result["hidden_elements"] = len(
+        soup.find_all(attrs={"type": "hidden"})
     )
-
-    result["hidden_elements"] = len(hidden_elements)
 
     # --------------------------------------------------
     # SUSPICIOUS JAVASCRIPT
@@ -768,17 +978,13 @@ def analyze_html(url: str):
         "eval(",
         "unescape(",
         "fromcharcode(",
-        "document.write("
+        "document.write(",
     ]
 
     result["suspicious_javascript"] = any(
         pattern in page_html_lower
         for pattern in suspicious_js_patterns
     )
-
-    # --------------------------------------------------
-    # SUCCESS
-    # --------------------------------------------------
 
     result["html_analyzed"] = True
     result["analysis_status"] = "analyzed"

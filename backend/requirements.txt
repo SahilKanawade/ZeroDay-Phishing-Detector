@@ -1,9 +1,10 @@
 
-fastapi
-uvicorn[standard]
-requests
-beautifulsoup4
+fastapi==0.168.3
+uvicorn[standard]==0.58.0
+requests==2.34.2
+urllib3==2.8.0
+beautifulsoup4==4.15.0
 scikit-learn==1.9.1
-pandas
-numpy
-joblib
+pandas==3.1.2
+numpy==2.5.5
+joblib==1.6.0

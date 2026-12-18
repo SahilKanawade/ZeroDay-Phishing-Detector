@@ -8,12 +8,15 @@ from pydantic import BaseModel, Field
 
 from backend.app.services.url_analyzer import analyze_url
 from backend.app.services.domain_analyzer import analyze_domain
-from backend.app.services.html_analyzer import analyze_html
+from backend.app.services.html_analyzer import (
+    analyze_html,
+    sanitize_url,
+)
 from backend.app.services.feature_fusion import build_model_features
 from backend.app.services.ml_predictor import predict_phishing
 from backend.app.services.risk_engine import calculate_risk
 from backend.app.services.threat_intelligence import (
-    analyze_threat_intelligence
+    analyze_threat_intelligence,
 )
 from backend.app.services.explainability import explain_prediction
 
@@ -24,7 +27,7 @@ from backend.app.services.explainability import explain_prediction
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
-    format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
 
 logger = logging.getLogger(__name__)
@@ -37,7 +40,7 @@ logger = logging.getLogger(__name__)
 app = FastAPI(
     title="Zero-Day Phishing Detector",
     description="AI-powered phishing website detection API",
-    version="1.0.0"
+    version="1.0.0",
 )
 
 
@@ -72,7 +75,7 @@ class URLRequest(BaseModel):
     url: str = Field(
         min_length=1,
         max_length=4096,
-        description="HTTP or HTTPS URL to analyze"
+        description="HTTP or HTTPS URL to analyze",
     )
 
 
@@ -84,7 +87,7 @@ class URLRequest(BaseModel):
 def root():
     return {
         "project": "Zero-Day Phishing Detector",
-        "status": "running"
+        "status": "running",
     }
 
 
@@ -95,7 +98,7 @@ def root():
 @app.get("/health")
 def health():
     return {
-        "status": "healthy"
+        "status": "healthy",
     }
 
 
@@ -111,7 +114,7 @@ def analyze_website(request: URLRequest):
     if not url:
         raise HTTPException(
             status_code=422,
-            detail="URL cannot be empty or contain only whitespace."
+            detail="URL cannot be empty or contain only whitespace.",
         )
 
     try:
@@ -141,7 +144,7 @@ def analyze_website(request: URLRequest):
         model_features = build_model_features(
             url_features,
             domain_features,
-            html_features
+            html_features,
         )
 
         # -------------------------------------------------
@@ -165,7 +168,7 @@ def analyze_website(request: URLRequest):
             domain_features,
             html_features,
             prediction,
-            threat_intelligence
+            threat_intelligence,
         )
 
         # -------------------------------------------------
@@ -178,15 +181,19 @@ def analyze_website(request: URLRequest):
             html_features,
             prediction,
             threat_intelligence,
-            model_features
+            model_features,
         )
 
         # -------------------------------------------------
         # 9. FINAL API RESPONSE
         # -------------------------------------------------
 
+        # Never return URL credentials, query values, or
+        # fragments to the frontend.
+        safe_url = sanitize_url(url)
+
         return {
-            "url": url,
+            "url": safe_url,
             "url_analysis": url_features,
             "domain_analysis": domain_features,
             "html_analysis": html_features,
@@ -194,7 +201,7 @@ def analyze_website(request: URLRequest):
             "prediction": prediction,
             "threat_intelligence": threat_intelligence,
             "risk_assessment": risk_assessment,
-            "explanation": explanation
+            "explanation": explanation,
         }
 
     except HTTPException:
@@ -210,5 +217,5 @@ def analyze_website(request: URLRequest):
             detail=(
                 "Analysis could not be completed. "
                 "Please try again later."
-            )
+            ),
         )
