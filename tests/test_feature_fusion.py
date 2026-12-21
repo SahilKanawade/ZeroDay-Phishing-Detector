@@ -90,6 +90,8 @@ def analyzed_html_features():
         "email_form_actions": 0,
         "forms": 2,
         "final_url": "https://example.com",
+        "tls_measured": True,
+        "tls_verified": True,
         "onmouseover_present": True,
         "rightclick_blocking": False,
         "popup_behavior": True,
@@ -109,20 +111,14 @@ def test_returns_exactly_30_model_features(
     )
 
     assert len(result) == 30
-    assert set(result.keys()) == EXPECTED_FEATURES
+    assert set(result) == EXPECTED_FEATURES
 
 
 @pytest.mark.parametrize(
     "html_features",
     [
-        {
-            "page_reachable": False,
-            "html_analyzed": False,
-        },
-        {
-            "page_reachable": True,
-            "html_analyzed": False,
-        },
+        {"page_reachable": False, "html_analyzed": False},
+        {"page_reachable": True, "html_analyzed": False},
     ],
 )
 def test_unavailable_html_features_are_neutral(
@@ -136,8 +132,8 @@ def test_unavailable_html_features_are_neutral(
         html_features,
     )
 
-    for feature_name in HTML_FEATURE_NAMES:
-        assert result[feature_name] == 0
+    for name in HTML_FEATURE_NAMES:
+        assert result[name] == 0
 
 
 def test_analyzed_html_features_are_mapped_correctly(
@@ -225,6 +221,178 @@ def test_legacy_html_result_remains_compatible(
     assert result["request_url"] == 1
     assert result["url_of_anchor"] == 1
     assert result["links_in_tags"] == 1
+    # Legacy HTML data has no TLS verification evidence.
+    assert result["sslfinal_state"] == 0
+
+
+def test_verified_https_sets_positive_ssl_state(
+    sample_url_features,
+    sample_domain_features,
+):
+    html_features = {
+        "page_reachable": True,
+        "html_analyzed": True,
+        "final_url": "https://example.com",
+        "tls_measured": True,
+        "tls_verified": True,
+    }
+
+    result = build_model_features(
+        sample_url_features,
+        sample_domain_features,
+        html_features,
+    )
+
+    assert result["sslfinal_state"] == 1
+
+
+def test_unverified_https_is_neutral(
+    sample_url_features,
+    sample_domain_features,
+):
+    html_features = {
+        "page_reachable": True,
+        "html_analyzed": True,
+        "final_url": "https://example.com",
+        "tls_measured": True,
+        "tls_verified": False,
+    }
+
+    result = build_model_features(
+        sample_url_features,
+        sample_domain_features,
+        html_features,
+    )
+
+    assert result["sslfinal_state"] == 0
+
+
+def test_http_response_sets_neutral_ssl_state(
+    sample_url_features,
+    sample_domain_features,
+):
+    html_features = {
+        "page_reachable": True,
+        "html_analyzed": True,
+        "final_url": "http://example.com",
+        "tls_measured": True,
+        "tls_verified": False,
+    }
+
+    result = build_model_features(
+        sample_url_features,
+        sample_domain_features,
+        html_features,
+    )
+
+    assert result["sslfinal_state"] == 0
+
+
+def test_https_redirect_to_http_uses_final_scheme(
+    sample_url_features,
+    sample_domain_features,
+):
+    html_features = {
+        "page_reachable": True,
+        "html_analyzed": True,
+        "final_url": "http://example.com",
+        "tls_measured": True,
+        "tls_verified": False,
+    }
+
+    result = build_model_features(
+        sample_url_features,
+        sample_domain_features,
+        html_features,
+    )
+
+    assert result["sslfinal_state"] == 0
+
+
+def test_https_without_tls_measurement_is_neutral(
+    sample_url_features,
+    sample_domain_features,
+):
+    html_features = {
+        "page_reachable": False,
+        "html_analyzed": False,
+    }
+
+    result = build_model_features(
+        sample_url_features,
+        sample_domain_features,
+        html_features,
+    )
+
+    assert result["sslfinal_state"] == 0
+
+
+def test_explicit_unmeasured_percentages_are_neutral(
+    sample_url_features,
+    sample_domain_features,
+):
+    html_features = {
+        "page_reachable": True,
+        "html_analyzed": True,
+        "request_url_external_percentage": 0,
+        "anchor_external_percentage": 0,
+        "links_in_tags_external_percentage": 0,
+        "resources_measured": False,
+        "anchors_measured": False,
+        "tagged_resources_measured": False,
+    }
+
+    result = build_model_features(
+        sample_url_features,
+        sample_domain_features,
+        html_features,
+    )
+
+    assert result["request_url"] == 0
+    assert result["url_of_anchor"] == 0
+    assert result["links_in_tags"] == 0
+
+
+def test_missing_html_measurements_are_neutral(
+    sample_url_features,
+    sample_domain_features,
+):
+    html_features = {
+        "page_reachable": True,
+        "html_analyzed": True,
+    }
+
+    result = build_model_features(
+        sample_url_features,
+        sample_domain_features,
+        html_features,
+    )
+
+    for name in HTML_FEATURE_NAMES:
+        assert result[name] == 0
+
+
+def test_invalid_percentages_are_neutral(
+    sample_url_features,
+    sample_domain_features,
+):
+    html_features = {
+        "page_reachable": True,
+        "html_analyzed": True,
+        "request_url_external_percentage": 150,
+        "anchor_external_percentage": -10,
+        "links_in_tags_external_percentage": float("nan"),
+    }
+
+    result = build_model_features(
+        sample_url_features,
+        sample_domain_features,
+        html_features,
+    )
+
+    assert result["request_url"] == 0
+    assert result["url_of_anchor"] == 0
+    assert result["links_in_tags"] == 0
 
 
 def test_external_intelligence_features_are_neutral(
@@ -248,5 +416,5 @@ def test_external_intelligence_features_are_neutral(
         "statistical_report",
     ]
 
-    for feature_name in unavailable_features:
-        assert result[feature_name] == 0
+    for name in unavailable_features:
+        assert result[name] == 0

@@ -75,7 +75,7 @@ def normalize_url(url):
     url = url.replace("\\", "/")
 
     if not re.match(r"^https?://", url, re.IGNORECASE):
-        url = "http://" + url
+        url = "https://" + url
 
     parsed = urlsplit(url)
 
@@ -182,7 +182,7 @@ def analyze_url(url: str):
     raw_for_parse = original_url.strip()
 
     if not re.match(r"^https?://", raw_for_parse, re.IGNORECASE):
-        raw_for_parse = "http://" + raw_for_parse
+        raw_for_parse = "https://" + raw_for_parse
 
     original_parsed = urlsplit(raw_for_parse)
 
@@ -242,7 +242,7 @@ def analyze_url(url: str):
         uci_url_length = -1
 
     # HTTPS
-    sslfinal_state = int(parsed.scheme == "https")
+    sslfinal_state = 0
 
     https_token = (
         -1 if "https" in hostname_lower else 1

@@ -487,6 +487,9 @@ def create_default_result():
         "html_analyzed": False,
         "analysis_status": "not_analyzed",
 
+        "tls_measured": False,
+        "tls_verified": False,
+
         "status_code": None,
         "final_url": None,
         "content_type": None,
@@ -505,10 +508,13 @@ def create_default_result():
         "email_form_actions": 0,
 
         "total_anchors": 0,
+        "anchors_measured": False,
         "external_links": 0,
         "internal_links": 0,
 
         "total_resources": 0,
+        "resources_measured": False,
+        "tagged_resources_measured": False,
         "external_resources": 0,
         "internal_resources": 0,
 
@@ -524,6 +530,8 @@ def create_default_result():
         "iframe_count": 0,
         "hidden_elements": 0,
         "favicon_present": False,
+        "favicon_external": False,
+        "favicon_measured": False,
 
         "onmouseover_present": False,
         "rightclick_blocking": False,
@@ -554,6 +562,14 @@ def analyze_html(url):
         )
         result["analysis_status"] = "fetch_failed"
         return result
+
+    # A returned HTTPS response means Requests completed TLS
+    # certificate and hostname verification using its defaults.
+    # HTTP has no TLS certificate to verify.
+    response_scheme = urlsplit(response.url).scheme.lower()
+
+    result["tls_measured"] = True
+    result["tls_verified"] = response_scheme == "https"
 
     result["page_reachable"] = True
     result["status_code"] = response.status_code
@@ -731,6 +747,8 @@ def analyze_html(url):
         result["internal_links"] + result["external_links"]
     )
 
+    result["anchors_measured"] = valid_anchors > 0
+
     if valid_anchors:
         result["anchor_external_percentage"] = (
             result["external_links"] / valid_anchors * 100
@@ -839,6 +857,8 @@ def analyze_html(url):
         0,
     )
 
+    result["resources_measured"] = total_resources > 0
+
     if total_resources:
         result["request_url_external_percentage"] = (
             external_resources / total_resources * 100
@@ -890,6 +910,8 @@ def analyze_html(url):
         if resource_hostname != page_hostname:
             external_tagged_resources += 1
 
+    result["tagged_resources_measured"] = valid_tagged_resources > 0
+
     if valid_tagged_resources:
         result["links_in_tags_external_percentage"] = (
             external_tagged_resources
@@ -914,11 +936,44 @@ def analyze_html(url):
         if isinstance(rel, str):
             rel = rel.split()
 
-        rel_values = [item.lower() for item in rel]
+        rel_values = [
+            str(item).lower()
+            for item in rel
+        ]
 
-        if "icon" in rel_values:
-            result["favicon_present"] = True
-            break
+        if "icon" not in rel_values:
+            continue
+
+        result["favicon_present"] = True
+
+        icon_href = link.get("href")
+
+        if not icon_href:
+            continue
+
+        absolute_icon_url = safe_urljoin(
+            response.url,
+            icon_href,
+        )
+
+        if not absolute_icon_url:
+            continue
+
+        try:
+            icon_hostname = (
+                urlparse(absolute_icon_url).hostname or ""
+            ).lower().rstrip(".")
+        except (ValueError, TypeError):
+            continue
+
+        if not icon_hostname or not page_hostname:
+            continue
+
+        result["favicon_external"] = (
+            icon_hostname != page_hostname
+        )
+        result["favicon_measured"] = True
+        break
 
     # --------------------------------------------------
     # ONMOUSEOVER

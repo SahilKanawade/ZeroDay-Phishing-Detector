@@ -306,6 +306,45 @@ def test_successful_html_is_analyzed(monkeypatch):
     assert result["favicon_present"] is True
 
 
+@pytest.mark.parametrize(
+    ("response_url", "expected_verified"),
+    [
+        ("https://example.com", True),
+        ("http://example.com", False),
+    ],
+)
+def test_tls_evidence_uses_final_response_scheme(
+    monkeypatch,
+    response_url,
+    expected_verified,
+):
+    response = make_response(url=response_url)
+
+    monkeypatch.setattr(
+        html_analyzer,
+        "fetch_webpage",
+        lambda url: response,
+    )
+
+    result = html_analyzer.analyze_html("https://example.com")
+
+    assert result["tls_measured"] is True
+    assert result["tls_verified"] is expected_verified
+
+
+def test_failed_fetch_leaves_tls_evidence_unavailable(monkeypatch):
+    monkeypatch.setattr(
+        html_analyzer,
+        "fetch_webpage",
+        lambda url: None,
+    )
+
+    result = html_analyzer.analyze_html("https://example.com")
+
+    assert result["tls_measured"] is False
+    assert result["tls_verified"] is False
+
+
 # ==========================================================
 # 4. SAFE FETCHING
 # ==========================================================

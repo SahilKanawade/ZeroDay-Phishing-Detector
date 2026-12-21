@@ -7,11 +7,17 @@ from backend.app.services.url_analyzer import (
 )
 
 
-def test_https_url_is_analyzed():
+def test_https_url_without_certificate_evidence_is_neutral():
     result = analyze_url("https://example.com")
 
     assert isinstance(result, dict)
-    assert result["sslfinal_state"] == 1
+    assert result["sslfinal_state"] == 0
+
+
+def test_http_url_has_neutral_ssl_state():
+    result = analyze_url("http://example.com")
+
+    assert result["sslfinal_state"] == 0
 
 
 def test_ip_address_url_is_detected():
@@ -54,10 +60,11 @@ def test_url_length_is_calculated():
     assert result["url_length"] is not None
 
 
-def test_missing_scheme_is_handled():
+def test_missing_scheme_defaults_to_https():
     result = analyze_url("example.com")
 
-    assert result["normalized_url"] == "http://example.com"
+    assert result["normalized_url"] == "https://example.com"
+    # Certificate verification is not performed by URL analysis.
     assert result["sslfinal_state"] == 0
 
 

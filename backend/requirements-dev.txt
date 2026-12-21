@@ -1,0 +1,10 @@
+﻿-r requirements.txt
+
+# Test runner
+pytest==9.2.0
+
+# Starlette TestClient compatibility
+httpx2==2.18.1
+
+# TLS certificate generation for transport tests
+cryptography==50.0.2
