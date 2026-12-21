@@ -1,4 +1,3 @@
-
 import math
 
 
@@ -55,6 +54,9 @@ def calculate_risk(
         suspicious
         inconclusive
         likely_legitimate
+
+    A confirmed, verified phishing-feed match takes priority
+    over the machine-learning prediction.
     """
 
     url_features = url_features or {}
@@ -226,16 +228,33 @@ def calculate_risk(
     if not isinstance(threat_indicators, (list, tuple, set)):
         threat_indicators = []
 
-    if threat_score >= 50:
+    confirmed_phishing = (
+        threat_intelligence.get("reputation_status")
+        == "confirmed_phishing"
+        and threat_intelligence.get("phishing_match") is True
+        and threat_intelligence.get("verified") is True
+        and threat_intelligence.get("valid") is True
+    )
+
+    if confirmed_phishing:
+        score = 100
+
+        reasons.append(
+            "Confirmed phishing: URL matches a verified and online PhishTank record"
+        )
+
+    elif threat_score >= 50:
         score += 20
         reasons.append(
             "Threat intelligence reports a high indicator score"
         )
+
     elif threat_score >= 25:
         score += 10
         reasons.append(
             "Threat intelligence reports a medium indicator score"
         )
+
     elif threat_score > 0:
         score += 5
         reasons.append(
@@ -257,12 +276,23 @@ def calculate_risk(
         "reputation_status"
     )
 
-    if reputation_status in (None, "not_checked", "unavailable"):
+    if reputation_status in (
+        None,
+        "not_checked",
+        "unavailable",
+        "unverified",
+    ):
         warnings.append(
             "External domain reputation was not verified"
         )
         inconclusive_reasons.append(
-            "External reputation information is unavailable"
+            "External reputation information is unavailable or unverified"
+        )
+
+    elif reputation_status == "not_found":
+        warnings.append(
+            "URL was not found in the available phishing database; "
+            "this does not prove that it is safe"
         )
 
     # ----------------------------------------------------------
@@ -414,7 +444,10 @@ def calculate_risk(
     # 8. FINAL VERDICT
     # ----------------------------------------------------------
 
-    if score >= HIGH_RISK_THRESHOLD:
+    if confirmed_phishing:
+        verdict = "likely_malicious"
+
+    elif score >= HIGH_RISK_THRESHOLD:
         verdict = "likely_malicious"
 
     elif score >= SUSPICIOUS_RISK_THRESHOLD:
@@ -469,7 +502,10 @@ def calculate_risk(
         "phishing_probability": phishing_probability,
         "threat_score": threat_score,
         "threat_level": threat_level,
-        "analysis_complete": not bool(inconclusive_reasons),
+        "analysis_complete": (
+            not bool(inconclusive_reasons)
+            or confirmed_phishing
+        ),
         "model_input_complete": model_input_complete,
         "model_input_coverage": model_input_coverage,
     }
