@@ -3,6 +3,77 @@ import math
 from urllib.parse import urlsplit
 
 
+MODEL_FEATURE_NAMES = [
+    "having_ip_address",
+    "url_length",
+    "shortining_service",
+    "having_at_symbol",
+    "double_slash_redirecting",
+    "prefix_suffix",
+    "having_sub_domain",
+    "sslfinal_state",
+    "domain_registration_length",
+    "favicon",
+    "port",
+    "https_token",
+    "request_url",
+    "url_of_anchor",
+    "links_in_tags",
+    "sfh",
+    "submitting_to_email",
+    "abnormal_url",
+    "redirect",
+    "on_mouseover",
+    "rightclick",
+    "popupwindow",
+    "iframe",
+    "age_of_domain",
+    "dnsrecord",
+    "web_traffic",
+    "page_rank",
+    "google_index",
+    "links_pointing_to_page",
+    "statistical_report",
+]
+
+URL_FEATURE_NAMES = [
+    "having_ip_address",
+    "url_length",
+    "shortining_service",
+    "having_at_symbol",
+    "double_slash_redirecting",
+    "prefix_suffix",
+    "having_sub_domain",
+    "port",
+    "https_token",
+    "abnormal_url",
+]
+
+HTML_FEATURE_NAMES = [
+    "favicon",
+    "request_url",
+    "url_of_anchor",
+    "links_in_tags",
+    "sfh",
+    "submitting_to_email",
+    "redirect",
+    "on_mouseover",
+    "rightclick",
+    "popupwindow",
+    "iframe",
+]
+
+EXTERNAL_FEATURE_NAMES = [
+    "domain_registration_length",
+    "age_of_domain",
+    "web_traffic",
+    "page_rank",
+    "google_index",
+    "links_pointing_to_page",
+    "statistical_report",
+]
+
+
 def _is_valid_number(value):
     """Return True only for finite numeric measurements."""
     return (
@@ -227,27 +298,13 @@ def build_model_features(
 
     if not html_available:
 
-        for name in (
-            "favicon",
-            "request_url",
-            "url_of_anchor",
-            "links_in_tags",
-            "sfh",
-            "submitting_to_email",
-            "redirect",
-            "on_mouseover",
-            "rightclick",
-            "popupwindow",
-            "iframe",
-        ):
+        for name in HTML_FEATURE_NAMES:
             features[name] = 0
 
     else:
 
-        # Favicon: use its measured origin when available.
         features["favicon"] = _favicon_feature(html_features)
 
-        # External resource percentages.
         features["request_url"] = _percentage_feature(
             html_features,
             "request_url_external_percentage",
@@ -272,7 +329,6 @@ def build_model_features(
             81,
         )
 
-        # Form actions.
         external_forms = html_features.get("external_form_actions")
         total_forms = html_features.get("forms")
 
@@ -294,7 +350,6 @@ def build_model_features(
         else:
             features["sfh"] = 0
 
-        # Email form actions.
         email_forms = html_features.get("email_form_actions")
 
         if (
@@ -308,7 +363,6 @@ def build_model_features(
         else:
             features["submitting_to_email"] = 0
 
-        # Redirect: compare normalized and final URLs.
         original_url = url_features.get("normalized_url")
         final_url = html_features.get("final_url")
 
@@ -326,7 +380,6 @@ def build_model_features(
         else:
             features["redirect"] = 0
 
-        # Browser behavior indicators.
         features["on_mouseover"] = _boolean_feature(
             html_features,
             "onmouseover_present",
@@ -358,16 +411,201 @@ def build_model_features(
     # These require independent reputation or registration sources.
     # Do not fabricate values from local heuristics.
 
-    features["domain_registration_length"] = 0
-    features["age_of_domain"] = 0
-    features["web_traffic"] = 0
-    features["page_rank"] = 0
-    features["google_index"] = 0
-    features["links_pointing_to_page"] = 0
-    features["statistical_report"] = 0
-
-    # ==========================================================
-    # 6. RETURN EXACT MODEL VECTOR
-    # ==========================================================
+    for name in EXTERNAL_FEATURE_NAMES:
+        features[name] = 0
 
     return features
+
+
+def _valid_nonnegative_count(value):
+    return (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and value >= 0
+    )
+
+
+def _valid_percentage(value):
+    return _is_valid_number(value) and 0 <= value <= 100
+
+
+def _percentage_is_measured(html_features, value_key, status_key):
+    if status_key in html_features:
+        explicitly_measured = html_features.get(status_key) is True
+    else:
+        explicitly_measured = True
+
+    return (
+        explicitly_measured
+        and _valid_percentage(html_features.get(value_key))
+    )
+
+
+def build_model_feature_coverage(
+    url_features,
+    domain_features,
+    html_features,
+):
+    """
+    Report actual evidence coverage separately from the model vector.
+
+    A neutral placeholder value of 0 is not automatically considered
+    measured. The result does not alter or replace model features.
+    """
+
+    url_features = url_features if isinstance(url_features, dict) else {}
+    domain_features = (
+        domain_features if isinstance(domain_features, dict) else {}
+    )
+    html_features = html_features if isinstance(html_features, dict) else {}
+
+    measured = set()
+
+    # Ten URL-derived features are calculated directly from the URL.
+    for name in URL_FEATURE_NAMES:
+        if _is_valid_number(url_features.get(name)):
+            measured.add(name)
+
+    # TLS state is only measured when transport metadata is available.
+    final_url = html_features.get("final_url")
+
+    try:
+        final_scheme = urlsplit(final_url).scheme.lower()
+    except (TypeError, ValueError):
+        final_scheme = ""
+
+    if (
+        html_features.get("tls_measured") is True
+        and isinstance(html_features.get("tls_verified"), bool)
+        and final_scheme in {"http", "https"}
+    ):
+        measured.add("sslfinal_state")
+
+    # DNS is measured only when a boolean result exists.
+    if isinstance(domain_features.get("dns_record"), bool):
+        measured.add("dnsrecord")
+
+    html_available = (
+        html_features.get("page_reachable") is True
+        and html_features.get("html_analyzed") is True
+    )
+
+    if html_available:
+
+        if (
+            html_features.get("favicon_measured") is True
+            and isinstance(html_features.get("favicon_external"), bool)
+        ):
+            measured.add("favicon")
+        elif (
+            "favicon_measured" not in html_features
+            and isinstance(html_features.get("favicon_present"), bool)
+        ):
+            measured.add("favicon")
+
+        if _percentage_is_measured(
+            html_features,
+            "request_url_external_percentage",
+            "resources_measured",
+        ):
+            measured.add("request_url")
+
+        if _percentage_is_measured(
+            html_features,
+            "anchor_external_percentage",
+            "anchors_measured",
+        ):
+            measured.add("url_of_anchor")
+
+        if _percentage_is_measured(
+            html_features,
+            "links_in_tags_external_percentage",
+            "tagged_resources_measured",
+        ):
+            measured.add("links_in_tags")
+
+        external_forms = html_features.get("external_form_actions")
+        total_forms = html_features.get("forms")
+
+        if (
+            _valid_nonnegative_count(external_forms)
+            and _valid_nonnegative_count(total_forms)
+            and external_forms <= total_forms
+        ):
+            measured.add("sfh")
+
+        if _valid_nonnegative_count(
+            html_features.get("email_form_actions")
+        ):
+            measured.add("submitting_to_email")
+
+        original_url = url_features.get("normalized_url")
+
+        if (
+            isinstance(original_url, str)
+            and original_url
+            and isinstance(final_url, str)
+            and final_url
+        ):
+            measured.add("redirect")
+
+        for feature_name, source_name in (
+            ("on_mouseover", "onmouseover_present"),
+            ("rightclick", "rightclick_blocking"),
+            ("popupwindow", "popup_behavior"),
+        ):
+            if isinstance(html_features.get(source_name), bool):
+                measured.add(feature_name)
+
+        if _valid_nonnegative_count(html_features.get("iframe_count")):
+            measured.add("iframe")
+
+    unavailable = [
+        name
+        for name in MODEL_FEATURE_NAMES
+        if name not in measured
+    ]
+
+    measured_names = [
+        name
+        for name in MODEL_FEATURE_NAMES
+        if name in measured
+    ]
+
+    total = len(MODEL_FEATURE_NAMES)
+    measured_count = len(measured_names)
+    unavailable_count = total - measured_count
+
+    categories = {
+        "url": URL_FEATURE_NAMES + ["sslfinal_state"],
+        "dns": ["dnsrecord"],
+        "html": HTML_FEATURE_NAMES,
+        "external_intelligence": EXTERNAL_FEATURE_NAMES,
+    }
+
+    by_category = {}
+
+    for category, names in categories.items():
+        category_measured = [
+            name for name in names if name in measured
+        ]
+
+        by_category[category] = {
+            "measured": len(category_measured),
+            "total": len(names),
+            "unavailable": len(names) - len(category_measured),
+        }
+
+    return {
+        "measured_count": measured_count,
+        "total_count": total,
+        "unavailable_count": unavailable_count,
+        "coverage_ratio": measured_count / total,
+        "coverage_percent": round(
+            measured_count / total * 100,
+            2,
+        ),
+        "measured_features": measured_names,
+        "unavailable_features": unavailable,
+        "by_category": by_category,
+    }

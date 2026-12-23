@@ -1,3 +1,4 @@
+
 import math
 
 
@@ -5,6 +6,11 @@ SUSPICIOUS_RISK_THRESHOLD = 25
 LOW_CONFIDENCE_THRESHOLD = 0.70
 HIGH_RISK_THRESHOLD = 70
 MEDIUM_RISK_THRESHOLD = 40
+
+# New independent URL evidence scoring.
+BRAND_IMPERSONATION_POINTS = 30
+BRAND_TYPOSQUATTING_POINTS = 25
+MAX_BRAND_EVIDENCE_POINTS = 35
 
 
 def _number(value, default=0.0):
@@ -55,8 +61,9 @@ def calculate_risk(
         inconclusive
         likely_legitimate
 
-    A confirmed, verified phishing-feed match takes priority
-    over the machine-learning prediction.
+    Verified phishing-feed matches take priority over ML.
+    Brand impersonation and typosquatting provide independent
+    evidence and cannot be cancelled by a legitimate ML result.
     """
 
     url_features = url_features or {}
@@ -101,20 +108,122 @@ def calculate_risk(
         )
 
     url_indicators = [
-        ("having_ip_address", "URL uses an IP address instead of a normal domain", 15),
-        ("url_length", "URL is unusually long", 10),
-        ("shortining_service", "URL shortening service detected", 10),
-        ("having_at_symbol", "@ symbol detected in URL", 15),
-        ("double_slash_redirecting", "Suspicious double-slash redirect pattern detected", 10),
-        ("prefix_suffix", "Hyphen detected in domain name", 10),
-        ("having_sub_domain", "Multiple subdomains detected", 10),
-        ("https_token", "HTTPS token detected inside domain name", 10),
+        (
+            "having_ip_address",
+            "URL uses an IP address instead of a normal domain",
+            15
+        ),
+        (
+            "url_length",
+            "URL is unusually long",
+            10
+        ),
+        (
+            "shortining_service",
+            "URL shortening service detected",
+            10
+        ),
+        (
+            "having_at_symbol",
+            "@ symbol detected in URL",
+            15
+        ),
+        (
+            "double_slash_redirecting",
+            "Suspicious double-slash redirect pattern detected",
+            10
+        ),
+        (
+            "prefix_suffix",
+            "Hyphen detected in domain name",
+            10
+        ),
+        (
+            "having_sub_domain",
+            "Multiple subdomains detected",
+            10
+        ),
+        (
+            "https_token",
+            "HTTPS token detected inside domain name",
+            10
+        ),
     ]
 
     for feature, reason, points in url_indicators:
         if url_features.get(feature) == -1:
             score += points
             reasons.append(reason)
+
+    # ----------------------------------------------------------
+    # 1A. BRAND IMPERSONATION / TYPOSQUATTING
+    # ----------------------------------------------------------
+
+    brand_impersonation = (
+        url_features.get("brand_impersonation") is True
+        or "brand_impersonation" in (
+            url_features.get("risk_signals", [])
+            if isinstance(url_features.get("risk_signals"), (list, tuple, set))
+            else []
+        )
+    )
+
+    brand_typosquatting = (
+        url_features.get("brand_typosquatting") is True
+        or "brand_typosquatting" in (
+            url_features.get("risk_signals", [])
+            if isinstance(url_features.get("risk_signals"), (list, tuple, set))
+            else []
+        )
+    )
+
+    brand_matches = url_features.get("brand_matches", [])
+
+    if not isinstance(brand_matches, (list, tuple, set)):
+        brand_matches = []
+
+    brand_matches = sorted(set(
+        str(item) for item in brand_matches if item
+    ))
+
+    brand_points = 0
+
+    if brand_impersonation:
+        brand_points += BRAND_IMPERSONATION_POINTS
+
+        brand_description = (
+            ", ".join(brand_matches)
+            if brand_matches
+            else "a known brand"
+        )
+
+        reasons.append(
+            "Possible brand impersonation detected in hostname: "
+            + brand_description
+        )
+
+    if brand_typosquatting:
+        brand_points += BRAND_TYPOSQUATTING_POINTS
+
+        brand_description = (
+            ", ".join(brand_matches)
+            if brand_matches
+            else "a known brand"
+        )
+
+        reasons.append(
+            "Possible brand typosquatting detected in domain: "
+            + brand_description
+        )
+
+    # Correlated brand indicators are capped to avoid
+    # excessive scoring when both signals describe one domain.
+    brand_points = min(
+        brand_points,
+        MAX_BRAND_EVIDENCE_POINTS
+    )
+
+    score += brand_points
 
     # ----------------------------------------------------------
     # 2. DNS / DOMAIN ANALYSIS
@@ -185,10 +294,26 @@ def calculate_risk(
 
     else:
         html_indicators = [
-            ("password_inputs", "Password input field detected", 10),
-            ("external_form_actions", "Form submits data to an external domain", 15),
-            ("email_form_actions", "Form submits information through email", 15),
-            ("iframe_count", "Iframe detected on webpage", 10),
+            (
+                "password_inputs",
+                "Password input field detected",
+                10
+            ),
+            (
+                "external_form_actions",
+                "Form submits data to an external domain",
+                15
+            ),
+            (
+                "email_form_actions",
+                "Form submits information through email",
+                15
+            ),
+            (
+                "iframe_count",
+                "Iframe detected on webpage",
+                10
+            ),
         ]
 
         for feature, reason, points in html_indicators:
@@ -197,10 +322,22 @@ def calculate_risk(
                 reasons.append(reason)
 
         behavioral_indicators = [
-            ("onmouseover_present", "Suspicious onmouseover behavior detected"),
-            ("rightclick_blocking", "Right-click blocking behavior detected"),
-            ("popup_behavior", "Popup behavior detected"),
-            ("suspicious_javascript", "Suspicious JavaScript patterns detected"),
+            (
+                "onmouseover_present",
+                "Suspicious onmouseover behavior detected"
+            ),
+            (
+                "rightclick_blocking",
+                "Right-click blocking behavior detected"
+            ),
+            (
+                "popup_behavior",
+                "Popup behavior detected"
+            ),
+            (
+                "suspicious_javascript",
+                "Suspicious JavaScript patterns detected"
+            ),
         ]
 
         for feature, reason in behavioral_indicators:
