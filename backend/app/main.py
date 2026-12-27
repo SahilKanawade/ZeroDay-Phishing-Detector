@@ -112,7 +112,10 @@ ALLOWED_ORIGINS = [
 ]
 
 if FRONTEND_URL:
-    ALLOWED_ORIGINS.append(FRONTEND_URL)
+    for origin in FRONTEND_URL.split(","):
+        cleaned_origin = origin.strip().rstrip("/")
+        if cleaned_origin and cleaned_origin not in ALLOWED_ORIGINS:
+            ALLOWED_ORIGINS.append(cleaned_origin)
 
 app.add_middleware(
     CORSMiddleware,

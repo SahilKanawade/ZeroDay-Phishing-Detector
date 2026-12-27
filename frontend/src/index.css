@@ -266,8 +266,11 @@ svg { width: 19px; height: 19px; flex: 0 0 auto; }
   box-shadow: 0 0 0 3px var(--green-bg);
 }
 .api-status.is-online { color: var(--green-text); border-color: var(--green-line); background: var(--green-bg); }
+.api-status.is-waking { color: var(--amber-text); border-color: var(--amber-line); background: var(--amber-bg); }
+.api-status.is-waking i { background: var(--amber); box-shadow: 0 0 0 3px var(--amber-bg); animation: pulseDot 1.2s ease-in-out infinite; }
 .api-status.is-offline { color: var(--red-text); border-color: var(--red-line); background: var(--red-bg); }
 .api-status.is-offline i { background: var(--red); box-shadow: 0 0 0 3px var(--red-bg); }
+@keyframes pulseDot { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 
 /* ---------- MAIN ---------- */
 .main-content { width: min(1180px, 92%); margin: 0 auto; flex: 1; }

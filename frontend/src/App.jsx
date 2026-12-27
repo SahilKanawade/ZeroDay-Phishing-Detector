@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import NetworkBackground from "./NetworkBackground";
 import "./index.css";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
+const API_URL = (import.meta.env.VITE_API_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
 const IS_LOCAL_API = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(API_URL);
 const THEME_STORAGE_KEY = "zeroday_theme";
 const HISTORY_STORAGE_KEY = "zeroday_recent_scans";
@@ -146,7 +146,7 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [loadingStage, setLoadingStage] = useState(0);
   const [error, setError] = useState("");
-  const [apiOnline, setApiOnline] = useState(false);
+  const [apiStatus, setApiStatus] = useState("waking"); // "waking" | "online" | "offline"
   const [activeTab, setActiveTab] = useState("all");
   const [copied, setCopied] = useState(false);
   const [recentScans, setRecentScans] = useState(loadRecentScans);
@@ -163,22 +163,45 @@ function App() {
 
   useEffect(() => {
     let active = true;
-    const check = async () => {
-      if (document.hidden) return;
+    let timer = 0;
+
+    const wakeAndCheck = async (attempt = 0) => {
+      if (!active) return;
+      if (document.hidden && attempt === 0) {
+        timer = window.setTimeout(() => wakeAndCheck(0), 15000);
+        return;
+      }
+
       try {
-        const response = await fetchWithTimeout(`${API_URL}/health`, {}, 5000);
+        // Give cold-starting cloud backends (e.g. Render free tier) up to 60s to wake.
+        const response = await fetchWithTimeout(`${API_URL}/health`, {}, 60000);
         if (!response.ok) throw new Error("API unavailable");
         const data = await response.json();
-        if (active) setApiOnline(data.status === "healthy");
+        if (!active) return;
+        if (data.status === "healthy") {
+          setApiStatus("online");
+          // Light keep-alive poll while the tab stays open.
+          timer = window.setTimeout(() => wakeAndCheck(0), 60000);
+          return;
+        }
+        throw new Error("Unhealthy response");
       } catch {
-        if (active) setApiOnline(false);
+        if (!active) return;
+        // Retry quickly up to 4 times while waking a sleeping server before marking offline.
+        if (attempt < 4) {
+          setApiStatus("waking");
+          timer = window.setTimeout(() => wakeAndCheck(attempt + 1), 4000);
+        } else {
+          setApiStatus("offline");
+          timer = window.setTimeout(() => wakeAndCheck(0), 20000);
+        }
       }
     };
-    check();
-    const interval = setInterval(check, 10000);
+
+    wakeAndCheck(0);
     return () => {
       active = false;
-      clearInterval(interval);
+      window.clearTimeout(timer);
     };
   }, []);
 
@@ -238,7 +261,7 @@ function App() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ url: cleaned }),
         },
-        30000,
+        60000,
         controller.signal
       );
       if (!response.ok) {
@@ -257,7 +280,7 @@ function App() {
       }
       if (activeScanRef.current === controller) {
         setResult(data);
-        setApiOnline(true);
+        setApiStatus("online");
         saveRecentScan(data);
       }
     } catch (err) {
@@ -477,9 +500,28 @@ function App() {
             {theme === "dark" ? <SunIcon /> : <MoonIcon />}
             <span>{theme === "dark" ? "Light" : "Dark"}</span>
           </button>
-          <span className={`api-status ${apiOnline ? "is-online" : "is-offline"}`}>
+          <span
+            className={`api-status ${
+              apiStatus === "online"
+                ? "is-online"
+                : apiStatus === "waking"
+                  ? "is-waking"
+                  : "is-offline"
+            }`}
+            title={
+              apiStatus === "waking"
+                ? "Waking backend server — cold start can take up to ~60s on free hosting"
+                : apiStatus === "offline"
+                  ? "Unable to reach the configured backend API"
+                  : "Backend API is online"
+            }
+          >
             <i />
-            {apiOnline ? "ONLINE" : "OFFLINE"}
+            {apiStatus === "online"
+              ? "ONLINE"
+              : apiStatus === "waking"
+                ? "WAKING UP"
+                : "OFFLINE"}
           </span>
         </div>
       </header>
