@@ -43,6 +43,7 @@ ENV/
 # Temporary ML files
 ml/tmp/
 ml/cache/
+ml/dataset/raw/
 
 # Training outputs that should not be committed
 ml/evaluation/results/

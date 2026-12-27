@@ -168,3 +168,51 @@ def test_brand_detection_returns_structured_details():
     result = analyze_url("https://g00gle.example")
     assert isinstance(result["brand_impersonation_details"], list)
     assert result["brand_impersonation_details"]
+
+
+def test_uci_port_encoding_matches_dataset_convention():
+    assert analyze_url("https://example.com")["port"] == 1
+    assert analyze_url("https://example.com:443")["port"] == 1
+    assert analyze_url("http://example.com:80")["port"] == 1
+    assert analyze_url("https://example.com:8443")["port"] == -1
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    ["ftp://example.com", "file:///etc/passwd", "javascript:alert(1)", "data:text/html,hi"],
+)
+def test_non_http_schemes_are_rejected(bad_url):
+    with pytest.raises(ValueError):
+        analyze_url(bad_url)
+
+
+@pytest.mark.parametrize(
+    "legit_url",
+    [
+        "https://www.amazon.in",
+        "https://www.google.co.in",
+        "https://www.usa.gov",
+        "https://www.gov.uk",
+        "https://pineapple.example",
+        "https://purchase.example",
+        "https://steamboat.example",
+    ],
+)
+def test_regional_gov_and_common_words_are_not_false_positives(legit_url):
+    result = analyze_url(legit_url)
+    assert result["brand_impersonation"] is False
+
+
+def test_india_gov_lookalike_and_hyphenated_brand_are_detected():
+    assert analyze_url("https://india-gov.example")["brand_impersonation"] is True
+    assert analyze_url("https://paypal-login.example")["brand_impersonation"] is True
+
+
+def test_sanitize_url_strips_credentials():
+    from backend.app.services.url_analyzer import sanitize_url
+
+    sanitized = sanitize_url("https://user:secret@example.com/path?tok=val#frag")
+    assert "user" not in sanitized
+    assert "secret" not in sanitized
+    assert "val" not in sanitized
+    assert "frag" not in sanitized

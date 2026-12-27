@@ -3,6 +3,8 @@ import ipaddress
 import socket
 from urllib.parse import urlparse
 
+from backend.app.services.url_utils import ensure_http_scheme
+
 
 def _is_public_ip(address: str) -> bool:
     """Return True only for globally routable IP addresses."""
@@ -38,10 +40,19 @@ def analyze_domain(url: str):
             "dns_status": "unknown",
         }
 
-    url = url.strip()
-
-    if not url.startswith(("http://", "https://")):
-        url = "http://" + url
+    try:
+        url = ensure_http_scheme(url, default_scheme="https")
+    except ValueError:
+        return {
+            "hostname": "",
+            "domain_exists": None,
+            "dns_record": None,
+            "ip_addresses": [],
+            "ip_address_count": 0,
+            "non_public_addresses_filtered": False,
+            "dns_error": "Invalid or unsupported URL",
+            "dns_status": "unknown",
+        }
 
     try:
         parsed = urlparse(url)

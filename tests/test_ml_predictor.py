@@ -236,3 +236,73 @@ def test_confidence_fallback_without_classes_attribute(monkeypatch):
     assert result["confidence"] == pytest.approx(0.85)
     assert result["phishing_probability"] is None
     assert result["legitimate_probability"] is None
+
+
+def test_explainability_shares_loaded_model_instance():
+    from backend.app.services import explainability
+
+    assert explainability.model is ml_predictor.model
+
+
+def test_production_model_accepts_unmeasured_features_as_nan():
+    features = {feature: 1 for feature in ml_predictor.MODEL_FEATURES}
+    result = ml_predictor.predict_phishing(
+        features,
+        unmeasured_features=ml_predictor.KNOWN_UNAVAILABLE_FEATURES,
+        raw_url="https://paypal.com.evil.xyz/login",
+    )
+    assert result["label"] == "phishing"
+    assert 0.5 <= result["phishing_probability"] <= 0.995
+    assert result["confidence"] <= 0.995
+
+
+@pytest.mark.parametrize(
+    "phishing_url",
+    [
+        "https://paypal.com.evil.xyz/login",
+        "https://paypa1.top/verify",
+        "https://login.microsoft.attacker.tk/password",
+        "https://secure-paypal-login.xyz/verify",
+        "https://xk9z2m4p7q1w.trycloudflare.com/urgent-login",
+        "http://192.0.2.1/login",
+        "https://0000000000c0.x9xcax2a.workers.dev",
+    ],
+)
+def test_worldwide_model_detects_real_phishing_urls(phishing_url):
+    features = {feature: 1 for feature in ml_predictor.MODEL_FEATURES}
+    result = ml_predictor.predict_phishing(features, raw_url=phishing_url)
+    assert result["label"] == "phishing"
+    assert result["confidence"] < 1.0
+
+
+@pytest.mark.parametrize(
+    "legit_url",
+    [
+        "https://google.com",
+        "https://support.google.com/accounts/login",
+        "https://www.amazon.in/gp/css/homepage.html",
+        "https://docs.python.org/3/",
+        "https://www.usa.gov",
+        "https://example.com",
+    ],
+)
+def test_worldwide_model_accepts_legitimate_urls(legit_url):
+    features = {feature: 1 for feature in ml_predictor.MODEL_FEATURES}
+    result = ml_predictor.predict_phishing(features, raw_url=legit_url)
+    assert result["label"] == "legitimate"
+    assert result["confidence"] < 1.0
+
+
+def test_local_feature_contributions_explain_single_url():
+    features = {feature: 1 for feature in ml_predictor.MODEL_FEATURES}
+    contributions = ml_predictor.explain_local_contributions(
+        features,
+        unmeasured_features=ml_predictor.KNOWN_UNAVAILABLE_FEATURES,
+        raw_url="https://paypal.com.evil.xyz/login",
+    )
+    assert isinstance(contributions, list)
+    assert len(contributions) > 0
+    assert all(
+        "feature" in item and "impact" in item and item["direction"] in {"phishing", "legitimate"}
+        for item in contributions
+    )

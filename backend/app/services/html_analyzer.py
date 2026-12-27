@@ -12,11 +12,19 @@ from urllib.parse import (
 )
 
 import requests
+import urllib3
 from bs4 import BeautifulSoup
 
 from backend.app.services.pinned_transport import (
     PinnedIPAdapter,
     resolve_public_addresses,
+)
+from backend.app.services.url_utils import (
+    ALLOWED_SCHEMES,
+    MAX_URL_LENGTH,
+    canonicalize_redirect_key,
+    ensure_http_scheme,
+    sanitize_url,
 )
 
 
@@ -24,9 +32,7 @@ REQUEST_TIMEOUT = 8
 FETCH_TOTAL_TIMEOUT = 20
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_REDIRECTS = 5
-MAX_URL_LENGTH = 4096
 
-ALLOWED_SCHEMES = {"http", "https"}
 ALLOWED_PORTS = {80, 443}
 REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 
@@ -37,51 +43,6 @@ USER_AGENT = (
     "(KHTML, like Gecko) "
     "Chrome/140.0 Safari/537.36"
 )
-
-
-# ==========================================================
-# 1. URL SANITIZATION
-# ==========================================================
-
-def sanitize_url(url):
-    """Remove credentials, query values and fragments from output."""
-
-    try:
-        parsed = urlsplit(str(url))
-        hostname = parsed.hostname or ""
-
-        if ":" in hostname and not hostname.startswith("["):
-            hostname = f"[{hostname}]"
-
-        try:
-            port = parsed.port
-        except ValueError:
-            return "[INVALID_URL]"
-
-        netloc = hostname
-
-        if port is not None:
-            netloc = f"{netloc}:{port}"
-
-        query = urlencode([
-            (key, "[REDACTED]")
-            for key, _ in parse_qsl(
-                parsed.query,
-                keep_blank_values=True,
-                max_num_fields=100,
-            )
-        ])
-
-        return urlunsplit((
-            parsed.scheme.lower(),
-            netloc,
-            parsed.path,
-            query,
-            "[REDACTED]" if parsed.fragment else "",
-        ))
-
-    except (ValueError, TypeError):
-        return "[INVALID_URL]"
 
 
 def get_hostname(url):
@@ -263,14 +224,15 @@ def fetch_webpage(url):
     if not isinstance(url, str) or not url.strip():
         return None
 
-    current_url = url.strip()
-
-    if not re.match(r"^https?://", current_url, re.IGNORECASE):
-        current_url = "https://" + current_url
+    try:
+        current_url = ensure_http_scheme(url, default_scheme="https")
+    except ValueError:
+        return None
 
     headers = {
         "User-Agent": USER_AGENT,
         "Accept": "text/html,application/xhtml+xml",
+        "Accept-Encoding": "identity",
     }
 
     visited_urls = set()
@@ -305,7 +267,7 @@ def fetch_webpage(url):
         except (ValueError, TypeError):
             return None
 
-        loop_key = current_url.strip()
+        loop_key = canonicalize_redirect_key(current_url)
 
         if loop_key in visited_urls:
             return None
@@ -314,13 +276,13 @@ def fetch_webpage(url):
         redirect_chain.append(current_url)
 
         session = None
+        response = None
 
         try:
             session = create_pinned_session(current_url)
 
             remaining = remaining_time()
             if remaining <= 0:
-                session.close()
                 return None
 
             response = session.get(
@@ -331,86 +293,69 @@ def fetch_webpage(url):
                 stream=True,
             )
 
-        except (requests.RequestException, ValueError, OSError):
-            if session is not None:
-                session.close()
-            return None
-
-        if remaining_time() <= 0:
-            response.close()
-            session.close()
-            return None
-
-        # --------------------------------------------------
-        # REDIRECT
-        # --------------------------------------------------
-
-        if response.status_code in REDIRECT_STATUSES:
-
-            location = response.headers.get("Location")
-
-            response.close()
-            session.close()
-
-            if not location:
-                return None
-
-            if redirect_number >= MAX_REDIRECTS:
-                return None
-
-            next_url = safe_urljoin(current_url, location)
-
-            if not next_url:
-                return None
-
-            try:
-                next_parsed = urlsplit(next_url)
-            except (ValueError, TypeError):
-                return None
-
-            if next_parsed.scheme.lower() not in ALLOWED_SCHEMES:
-                return None
-
-            if not next_parsed.hostname:
-                return None
-
-            if next_parsed.username is not None or next_parsed.password is not None:
-                return None
-
             if remaining_time() <= 0:
                 return None
 
-            current_url = next_url
-            continue
+            # --------------------------------------------------
+            # REDIRECT
+            # --------------------------------------------------
 
-        # --------------------------------------------------
-        # RESPONSE SIZE
-        # --------------------------------------------------
+            if response.status_code in REDIRECT_STATUSES:
 
-        content_length = response.headers.get("Content-Length")
+                location = response.headers.get("Location")
 
-        if content_length:
-            try:
-                parsed_length = int(content_length)
-
-                if parsed_length < 0 or parsed_length > MAX_RESPONSE_BYTES:
-                    response.close()
-                    session.close()
+                if not location:
                     return None
 
-            except ValueError:
-                response.close()
-                session.close()
-                return None
+                if redirect_number >= MAX_REDIRECTS:
+                    return None
 
-        body = bytearray()
+                next_url = safe_urljoin(current_url, location)
 
-        try:
-            for chunk in response.iter_content(chunk_size=16384):
+                if not next_url:
+                    return None
+
+                try:
+                    next_parsed = urlsplit(next_url)
+                except (ValueError, TypeError):
+                    return None
+
+                if next_parsed.scheme.lower() not in ALLOWED_SCHEMES:
+                    return None
+
+                if not next_parsed.hostname:
+                    return None
+
+                if next_parsed.username is not None or next_parsed.password is not None:
+                    return None
 
                 if remaining_time() <= 0:
-                    response.close()
-                    session.close()
+                    return None
+
+                current_url = next_url
+                continue
+
+            # --------------------------------------------------
+            # RESPONSE SIZE
+            # --------------------------------------------------
+
+            content_length = response.headers.get("Content-Length")
+
+            if content_length:
+                try:
+                    parsed_length = int(content_length)
+
+                    if parsed_length < 0 or parsed_length > MAX_RESPONSE_BYTES:
+                        return None
+
+                except ValueError:
+                    return None
+
+            body = bytearray()
+
+            for chunk in response.iter_content(chunk_size=8192):
+
+                if remaining_time() <= 0:
                     return None
 
                 if not chunk:
@@ -419,34 +364,37 @@ def fetch_webpage(url):
                 body.extend(chunk)
 
                 if len(body) > MAX_RESPONSE_BYTES:
-                    response.close()
-                    session.close()
                     return None
 
-        except requests.RequestException:
-            response.close()
-            session.close()
+            if remaining_time() <= 0:
+                return None
+
+            response._content = bytes(body)
+            response._content_consumed = True
+
+            metadata = build_redirect_metadata(redirect_chain)
+
+            response._redirect_chain = metadata["redirect_chain"]
+            response._redirect_count = metadata["redirect_count"]
+            response._redirect_hostnames = metadata["redirect_hostnames"]
+            response._redirect_domain_changed = metadata["redirect_domain_changed"]
+            response._redirect_chain_complete = True
+
+            return response
+
+        except (
+            requests.RequestException,
+            urllib3.exceptions.HTTPError,
+            ValueError,
+            OSError,
+        ):
             return None
 
-        if remaining_time() <= 0:
-            response.close()
-            session.close()
-            return None
-
-        response._content = bytes(body)
-        response._content_consumed = True
-
-        metadata = build_redirect_metadata(redirect_chain)
-
-        response._redirect_chain = metadata["redirect_chain"]
-        response._redirect_count = metadata["redirect_count"]
-        response._redirect_hostnames = metadata["redirect_hostnames"]
-        response._redirect_domain_changed = metadata["redirect_domain_changed"]
-        response._redirect_chain_complete = True
-
-        session.close()
-
-        return response
+        finally:
+            if response is not None:
+                response.close()
+            if session is not None:
+                session.close()
 
     return None
 

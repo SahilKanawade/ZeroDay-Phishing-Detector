@@ -380,23 +380,55 @@ def calculate_risk(
             "Confirmed phishing: URL matches a verified and online PhishTank record"
         )
 
-    elif threat_score >= 50:
-        score += 20
-        reasons.append(
-            "Threat intelligence reports a high indicator score"
-        )
+    else:
+        # Avoid double-counting local URL heuristics already scored above.
+        overlapping_score = 0
 
-    elif threat_score >= 25:
-        score += 10
-        reasons.append(
-            "Threat intelligence reports a medium indicator score"
-        )
+        if (
+            threat_intelligence.get("ip_based_url") is True
+            and url_features.get("having_ip_address") == -1
+        ):
+            overlapping_score += 20
 
-    elif threat_score > 0:
-        score += 5
-        reasons.append(
-            "Threat intelligence detected suspicious indicators"
-        )
+        if keyword_count > 0:
+            ti_kw_count = _number(
+                threat_intelligence.get("suspicious_keyword_count", 0)
+            )
+            if ti_kw_count >= 4:
+                overlapping_score += 20
+            elif ti_kw_count >= 2:
+                overlapping_score += 10
+            elif ti_kw_count == 1:
+                overlapping_score += 5
+
+        if (
+            url_features.get("prefix_suffix") == -1
+            and any(
+                "multiple hyphens" in str(ind).lower()
+                for ind in threat_indicators
+            )
+        ):
+            overlapping_score += 5
+
+        effective_threat_score = max(threat_score - overlapping_score, 0)
+
+        if effective_threat_score >= 50:
+            score += 20
+            reasons.append(
+                "Threat intelligence reports a high indicator score"
+            )
+
+        elif effective_threat_score >= 25:
+            score += 10
+            reasons.append(
+                "Threat intelligence reports a medium indicator score"
+            )
+
+        elif effective_threat_score > 0:
+            score += 5
+            reasons.append(
+                "Threat intelligence detected suspicious indicators"
+            )
 
     for indicator in threat_indicators:
         indicator = str(indicator)

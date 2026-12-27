@@ -333,3 +333,136 @@ def test_provider_outage_produces_inconclusive_result(
 
     assert risk_result["verdict"] == "inconclusive"
     assert risk_result["analysis_complete"] is False
+
+
+def test_phishtank_strips_credentials_query_and_fragment_by_default(monkeypatch):
+    monkeypatch.setenv("PHISHTANK_ENABLED", "true")
+    monkeypatch.delenv("PHISHTANK_INCLUDE_QUERY", raising=False)
+
+    captured = {}
+
+    def fake_request(*args, **kwargs):
+        captured.update(kwargs)
+        return FakeResponse(phishtank_payload(in_database=False))
+
+    monkeypatch.setattr(ti.requests, "post", fake_request)
+
+    ti._check_phishtank(
+        "https://alice:pw@example.com/login?token=secret123#frag"
+    )
+
+    sent_url = captured["data"]["url"]
+    assert sent_url == "https://example.com/login"
+    assert "alice" not in sent_url
+    assert "pw" not in sent_url
+    assert "secret123" not in sent_url
+    assert "frag" not in sent_url
+
+
+def test_trailing_dot_suspicious_tld_is_detected():
+    result = ti.analyze_threat_intelligence("https://evil.xyz./path")
+    assert result["suspicious_tld"] is True
+    assert result["tld"] == ".xyz"
+
+
+def test_zero_day_heuristics_detect_dga_homograph_hosting_and_lures():
+    dga_url = "https://xk9z2m4p7q1w8r.trycloudflare.com/urgent-login?next=https://evil.example/drop.apk"
+    result = ti.analyze_threat_intelligence(dga_url)
+    assert result["abused_hosting_platform"] is True
+    assert result["embedded_url_detected"] is True
+    assert result["hostname_entropy"] >= 3.5
+    assert "urgency" in result["keyword_categories"]
+    assert "credential" in result["keyword_categories"]
+    assert result["threat_score"] >= 35
+
+    homograph = ti.analyze_threat_intelligence("https://p\u0430ypal.example/login")
+    assert homograph["homograph_detected"] is True
+    assert homograph["mixed_script_detected"] is True
+
+    download = ti.analyze_threat_intelligence("https://example.com/update/client.exe")
+    assert download["suspicious_download_extension"] is True
+
+
+def test_openphish_local_feed_matching(monkeypatch):
+    monkeypatch.setenv("OPENPHISH_ENABLED", "true")
+    monkeypatch.setattr(
+        ti,
+        "_openphish_state",
+        {
+            "expires_at": ti.time.monotonic() + 300,
+            "urls": {"https://phish.example/login"},
+            "hosts": {"phish.example"},
+            "available": True,
+        },
+    )
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("OpenPhish match should stay local without extra HTTP calls")
+
+    monkeypatch.setattr(ti.requests, "post", unexpected)
+    monkeypatch.setattr(ti.requests, "get", unexpected)
+
+    exact = ti.analyze_threat_intelligence("https://phish.example/login")
+    assert exact["reputation_status"] == "confirmed_phishing"
+    assert exact["phishing_match"] is True
+    assert exact["threat_score"] == 100
+
+    host_only = ti.analyze_threat_intelligence("https://phish.example/other")
+    assert host_only["reputation_status"] == "unverified"
+    assert host_only["phishing_match"] is False
+
+
+def test_urlhaus_and_safe_browsing_opt_in_providers(monkeypatch):
+    monkeypatch.setenv("URLHAUS_ENABLED", "true")
+    monkeypatch.setenv("SAFE_BROWSING_ENABLED", "true")
+    monkeypatch.setenv("GOOGLE_SAFE_BROWSING_API_KEY", "dummy-key")
+
+    def fake_post(endpoint, *args, **kwargs):
+        if "urlhaus" in endpoint:
+            return FakeResponse({"query_status": "no_results"})
+        return FakeResponse({"matches": [{"threatType": "SOCIAL_ENGINEERING"}]})
+
+    monkeypatch.setattr(ti.requests, "post", fake_post)
+
+    result = ti.analyze_threat_intelligence("https://example.com/login")
+    assert result["reputation_status"] == "confirmed_phishing"
+    assert result["provider"] == "GoogleSafeBrowsing"
+    assert result["provider_results"]["URLhaus"]["reputation_status"] == "not_found"
+    assert result["provider_results"]["GoogleSafeBrowsing"]["reputation_status"] == "confirmed_phishing"
+
+
+def test_rdap_domain_age_opt_in(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.setenv("RDAP_ENABLED", "true")
+    now = datetime.now(timezone.utc)
+    reg_date = (now - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    exp_date = (now + timedelta(days=358)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def fake_get(endpoint, *args, **kwargs):
+        assert "newdomain.example" in endpoint
+        return FakeResponse({
+            "events": [
+                {"eventAction": "registration", "eventDate": reg_date},
+                {"eventAction": "expiration", "eventDate": exp_date},
+            ]
+        })
+
+    monkeypatch.setattr(ti.requests, "get", fake_get)
+
+    result = ti.analyze_threat_intelligence("https://newdomain.example/path?secret=123")
+    assert result["domain_age_info"]["checked"] is True
+    assert result["domain_age_info"]["newly_registered_domain"] is True
+    assert result["domain_age_info"]["age_of_domain_uci"] == -1
+
+
+def test_local_worldwide_feed_matches_active_phishing_offline():
+    result = ti.analyze_threat_intelligence("https://0000000000c0.x9xcax2a.workers.dev/")
+    assert result["local_feed_entries"] > 100000
+    assert result["local_feed_status"] == "confirmed_phishing"
+    assert result["reputation_status"] == "confirmed_phishing"
+    assert result["provider"] == "LocalWorldwideFeed"
+    assert result["threat_score"] == 100
+
+    benign = ti.analyze_threat_intelligence("https://google.com/")
+    assert benign["local_feed_status"] == "not_found"

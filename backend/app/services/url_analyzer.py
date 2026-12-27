@@ -4,9 +4,14 @@ import re
 
 from urllib.parse import (
     parse_qsl,
-    urlencode,
     urlsplit,
     urlunsplit,
+)
+
+from backend.app.services.url_utils import (
+    MAX_URL_LENGTH,
+    ensure_http_scheme,
+    sanitize_url,
 )
 
 
@@ -38,31 +43,45 @@ SUSPICIOUS_PATH_TERMS = {
     "recover", "webscr",
 }
 
-MAX_URL_LENGTH = 4096
+MAX_URL_LENGTH = MAX_URL_LENGTH
 
 
 # Known brands and their official registrable domains.
 # This is a conservative, manually maintained detection list.
 BRAND_DOMAINS = {
-    "paypal": {"paypal.com"},
-    "ebay": {"ebay.com"},
-    "microsoft": {"microsoft.com", "live.com"},
-    "google": {"google.com"},
-    "apple": {"apple.com"},
-    "amazon": {"amazon.com"},
+    "paypal": {"paypal.com", "paypal.co.uk", "paypal.in"},
+    "ebay": {"ebay.com", "ebay.co.uk", "ebay.in"},
+    "microsoft": {
+        "microsoft.com",
+        "microsoft.co.uk",
+        "microsoft.in",
+        "microsoftonline.com",
+        "live.com",
+    },
+    "google": {"google.com", "google.co.in", "google.co.uk"},
+    "apple": {"apple.com", "apple.co.uk", "apple.in"},
+    "amazon": {
+        "amazon.com",
+        "amazon.in",
+        "amazon.co.uk",
+        "amazon.de",
+        "amazon.ca",
+        "amazon.co.jp",
+        "amazon.com.au",
+    },
     "steam": {"steampowered.com", "steamcommunity.com"},
-    "facebook": {"facebook.com"},
-    "instagram": {"instagram.com"},
+    "facebook": {"facebook.com", "facebook.co.in"},
+    "instagram": {"instagram.com", "instagram.co.uk"},
     "whatsapp": {"whatsapp.com"},
     "netflix": {"netflix.com"},
-    "linkedin": {"linkedin.com"},
+    "linkedin": {"linkedin.com", "linkedin.in"},
     "dropbox": {"dropbox.com"},
     "adobe": {"adobe.com"},
     "github": {"github.com"},
     "outlook": {"outlook.com", "live.com"},
-    "yahoo": {"yahoo.com"},
+    "yahoo": {"yahoo.com", "yahoo.co.in", "yahoo.co.uk"},
     "docusign": {"docusign.com"},
-    "coinbase": {"coinbase.com"},
+    "coinbase": {"coinbase.com", "coinbase.co.uk"},
     "binance": {"binance.com"},
     "visa": {"visa.com"},
     "mastercard": {"mastercard.com"},
@@ -71,23 +90,36 @@ BRAND_DOMAINS = {
     "wellsfargo": {"wellsfargo.com"},
     "bankofamerica": {"bankofamerica.com"},
     "sbi": {"sbi.co.in"},
-    "hdfcbank": {"hdfcbank.com"},
-    "icicibank": {"icicibank.com"},
+    "hdfcbank": {"hdfcbank.com", "hdfcbank.co.in"},
+    "icicibank": {"icicibank.com", "icicibank.co.in"},
     "irctc": {"irctc.co.in"},
-    "gov": {"india.gov.in"},
+}
+
+# Short/ambiguous brand names require exact token match rather than
+# arbitrary substring match (avoids "pineapple"->"apple", "purchase"->"chase").
+EXACT_TOKEN_ONLY_BRANDS = {
+    "apple",
+    "adobe",
+    "chase",
+    "ebay",
+    "irctc",
+    "sbi",
+    "steam",
+    "visa",
+    "yahoo",
 }
 
 # Common multi-label suffixes used to estimate the registrable domain.
 # This is intentionally not presented as a complete Public Suffix List.
 COMMON_MULTI_LABEL_SUFFIXES = {
-    "co.uk", "org.uk", "ac.uk", "gov.uk",
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "net.uk",
     "com.au", "net.au", "org.au", "edu.au",
     "co.nz", "org.nz", "govt.nz",
     "co.in", "firm.in", "net.in", "org.in",
-    "gen.in", "ind.in",
+    "gen.in", "ind.in", "gov.in", "nic.in", "ac.in", "edu.in",
     "com.br", "com.cn", "com.sg", "com.my",
     "com.mx", "com.tr", "com.ar", "com.tw",
-    "co.jp", "co.kr", "co.za", "com.hk",
+    "co.jp", "co.kr", "co.za", "co.id", "com.hk",
 }
 
 
@@ -111,24 +143,23 @@ def normalize_url(url):
         raise ValueError("URL must be a string")
 
     original = url
-    url = url.strip()
+    cleaned = url.strip()
 
-    if not url:
+    if not cleaned:
         raise ValueError("URL cannot be empty")
 
-    if len(url) > MAX_URL_LENGTH:
+    if len(cleaned) > MAX_URL_LENGTH:
         raise ValueError("URL exceeds the maximum allowed length")
 
-    if any(ord(char) < 32 or ord(char) == 127 for char in url):
+    if any(ord(char) < 32 or ord(char) == 127 for char in cleaned):
         raise ValueError("URL contains control characters")
 
-    url = url.replace("\\", "/")
-
-    if not re.match(r"^https?://", url, re.IGNORECASE):
-        url = "https://" + url
+    # Reject non-HTTP(S) schemes before normalizing backslashes.
+    cleaned = ensure_http_scheme(cleaned, default_scheme="https")
+    cleaned = cleaned.replace("\\", "/")
 
     try:
-        parsed = urlsplit(url)
+        parsed = urlsplit(cleaned)
     except ValueError as error:
         raise ValueError("Invalid URL structure") from error
 
@@ -181,34 +212,6 @@ def normalize_url(url):
     ))
 
     return original, normalized
-
-
-def sanitize_url(url):
-    """
-    Remove query values and fragments before returning URLs.
-    Never expose submitted credentials or query values.
-    """
-
-    parsed = urlsplit(url)
-
-    safe_query = urlencode([
-        (key, "[REDACTED]")
-        for key, _ in parse_qsl(
-            parsed.query,
-            keep_blank_values=True,
-            max_num_fields=100,
-        )
-    ])
-
-    safe_fragment = "[REDACTED]" if parsed.fragment else ""
-
-    return urlunsplit((
-        parsed.scheme,
-        parsed.netloc,
-        parsed.path,
-        safe_query,
-        safe_fragment,
-    ))
 
 
 def count_encoded_sequences(value):
@@ -347,6 +350,12 @@ def analyze_brand_impersonation(hostname):
     )
 
     host_labels = hostname.split(".")
+    host_tokens = [
+        token
+        for label in host_labels
+        for token in re.split(r"[^a-z0-9]+", label)
+        if token
+    ]
 
     normalized_label, substitution_count = (
         normalize_brand_lookalike_label(registrable_label)
@@ -362,13 +371,20 @@ def analyze_brand_impersonation(hostname):
         ):
             continue
 
-        # Exact brand token in a hostname label.
-        exact_brand_in_host = any(
-            label == brand or brand in label
-            for label in host_labels
-        )
+        # Exact token match catches "paypal.com.evil.test" and
+        # "paypal-login.test" without false positives on unrelated
+        # words like "pineapple" or "purchase".
+        if brand in EXACT_TOKEN_ONLY_BRANDS:
+            brand_in_host = any(
+                token == brand for token in host_tokens
+            )
+        else:
+            brand_in_host = any(
+                token == brand or brand in token
+                for token in host_tokens
+            )
 
-        if exact_brand_in_host:
+        if brand_in_host:
             result["brand_impersonation"] = True
             result["brand_matches"].append(brand)
             result["brand_impersonation_details"].append({
@@ -417,70 +433,30 @@ def analyze_brand_impersonation(hostname):
                 "match_type": "possible_one_character_typo",
             })
 
+    # Detect deceptive lookalikes specifically targeting india.gov.in
+    # without flagging legitimate .gov / .gov.uk / .gov.in sites.
+    if not (
+        hostname == "india.gov.in"
+        or hostname.endswith(".gov.in")
+        or hostname.endswith(".nic.in")
+    ):
+        if (
+            "india.gov" in hostname
+            or "indiagov" in hostname
+            or ("india" in host_tokens and "gov" in host_tokens)
+        ):
+            result["brand_impersonation"] = True
+            result["brand_matches"].append("india.gov.in")
+            result["brand_impersonation_details"].append({
+                "brand": "india.gov.in",
+                "observed_domain": registrable_domain,
+                "official_domains": ["india.gov.in"],
+                "match_type": "government_impersonation_pattern",
+            })
+
     result["brand_matches"] = sorted(
         set(result["brand_matches"])
     )
-
-    return result
-
-    registrable_domain = get_registrable_domain(hostname)
-    domain_labels = registrable_domain.split(".")
-    registrable_label = (
-        domain_labels[0] if domain_labels else ""
-    )
-
-    host_labels = hostname.split(".")
-
-    for brand, official_domains in BRAND_DOMAINS.items():
-
-        # Legitimate official domains and their subdomains.
-        if any(
-            hostname == official
-            or hostname.endswith("." + official)
-            for official in official_domains
-        ):
-            continue
-
-        # Exact brand token in a hostname label, including
-        # deceptive constructions such as paypal.com.evil.test.
-        exact_brand_in_host = any(
-            label == brand
-            or brand in label
-            for label in host_labels
-        )
-
-        if exact_brand_in_host:
-            result["brand_impersonation"] = True
-            result["brand_matches"].append(brand)
-            result["brand_impersonation_details"].append({
-                "brand": brand,
-                "observed_domain": registrable_domain,
-                "official_domains": sorted(official_domains),
-                "match_type": "brand_token_in_hostname",
-            })
-            continue
-
-        # Only compare the registrable label, not arbitrary
-        # subdomain labels, to avoid noisy typo detections.
-        # One edit is allowed for brand roots of 5+ characters.
-        if len(brand) >= 5 and registrable_label:
-            distance = levenshtein_distance(
-                registrable_label,
-                brand,
-                maximum=1,
-            )
-
-            if distance == 1:
-                result["brand_typosquatting"] = True
-                result["brand_matches"].append(brand)
-                result["brand_impersonation_details"].append({
-                    "brand": brand,
-                    "observed_domain": registrable_domain,
-                    "official_domains": sorted(official_domains),
-                    "match_type": "possible_one_character_typo",
-                })
-
-    result["brand_matches"] = sorted(set(result["brand_matches"]))
 
     return result
 
@@ -569,7 +545,7 @@ def analyze_url(url: str):
         -1 if "https" in hostname_lower else 1
     )
 
-    # Port
+    # Port (UCI encoding: 1 = standard/preferred port, -1 = non-standard port)
     try:
         port = parsed.port
     except ValueError as error:
@@ -577,13 +553,13 @@ def analyze_url(url: str):
 
     if port is None:
         has_port = 0
-        uci_port = -1
+        uci_port = 1
     elif port in (80, 443):
         has_port = 1
-        uci_port = -1
+        uci_port = 1
     else:
         has_port = 1
-        uci_port = 1
+        uci_port = -1
 
     # Suspicious keywords
     suspicious_keywords = [

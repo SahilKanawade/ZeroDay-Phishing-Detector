@@ -524,3 +524,25 @@ def test_warning_messages_are_deduplicated(base_inputs):
     result = run_explanation(base_inputs)
 
     assert len(result["warnings"]) == len(set(result["warnings"]))
+
+
+def test_scored_url_and_popup_indicators_are_explained(base_inputs):
+    base_inputs["url_features"].update({
+        "brand_impersonation": True,
+        "brand_matches": ["paypal"],
+        "url_length": -1,
+        "raw_url_length": 120,
+        "double_slash_redirecting": -1,
+        "https_token": -1,
+    })
+    base_inputs["html_features"]["popup_behavior"] = True
+
+    result = run_explanation(base_inputs)
+    indicators = {item["indicator"] for item in result["observed_evidence"]}
+
+    assert "Possible brand impersonation" in indicators
+    assert "Long URL" in indicators
+    assert "Double-slash redirect pattern" in indicators
+    assert "HTTPS token in hostname" in indicators
+    assert "Popup behavior" in indicators
+    assert result["summary"] == "High-risk indicators were detected."

@@ -30,7 +30,7 @@ def test_analyze_url_response_does_not_expose_url_secrets(monkeypatch):
     monkeypatch.setattr(
         main,
         "predict_phishing",
-        lambda features: {"prediction": "legitimate"},
+        lambda features, **_kwargs: {"prediction": "legitimate"},
     )
     monkeypatch.setattr(
         main,
@@ -45,7 +45,7 @@ def test_analyze_url_response_does_not_expose_url_secrets(monkeypatch):
     monkeypatch.setattr(
         main,
         "explain_prediction",
-        lambda *args: {"explanation": "Test explanation"},
+        lambda *args, **_kwargs: {"explanation": "Test explanation"},
     )
 
     submitted_url = (
@@ -82,10 +82,10 @@ def test_analyze_url_response_preserves_safe_url_structure(monkeypatch):
     monkeypatch.setattr(main, "analyze_domain", lambda url: {})
     monkeypatch.setattr(main, "analyze_html", lambda url: {})
     monkeypatch.setattr(main, "build_model_features", lambda *args: {})
-    monkeypatch.setattr(main, "predict_phishing", lambda features: {})
+    monkeypatch.setattr(main, "predict_phishing", lambda features, **_kwargs: {})
     monkeypatch.setattr(main, "analyze_threat_intelligence", lambda url: {})
     monkeypatch.setattr(main, "calculate_risk", lambda *args: {})
-    monkeypatch.setattr(main, "explain_prediction", lambda *args: {})
+    monkeypatch.setattr(main, "explain_prediction", lambda *args, **_kwargs: {})
 
     submitted_url = "https://example.com/login?token=secret123#section"
 

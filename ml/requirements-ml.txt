@@ -1,0 +1,2 @@
+# Optional dependency for re-downloading the UCI #327 dataset
+ucimlrepo==0.0.7

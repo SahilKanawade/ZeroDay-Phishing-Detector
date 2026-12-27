@@ -110,7 +110,7 @@ def test_analyze_url_success(monkeypatch):
     monkeypatch.setattr(
         main,
         "predict_phishing",
-        lambda features: {
+        lambda features, **_kwargs: {
             "prediction": 1,
             "label": "legitimate",
             "confidence": 0.95,
@@ -137,7 +137,7 @@ def test_analyze_url_success(monkeypatch):
     monkeypatch.setattr(
         main,
         "explain_prediction",
-        lambda url, domain, html, prediction, threat, features: {
+        lambda url, domain, html, prediction, threat, features, **_kwargs: {
             "summary": "Test explanation"
         }
     )
@@ -156,6 +156,7 @@ def test_analyze_url_success(monkeypatch):
     assert "domain_analysis" in data
     assert "html_analysis" in data
     assert "model_features" in data
+    assert "feature_coverage" in data
     assert "prediction" in data
     assert "threat_intelligence" in data
     assert "risk_assessment" in data
@@ -206,3 +207,27 @@ def test_unexpected_error_returns_safe_response(
 
     assert "Unexpected error during URL analysis" in caplog.text
     assert "SECRET_INTERNAL_DATABASE_ERROR" in caplog.text
+
+
+def test_invalid_scheme_and_port_return_422():
+    for bad_url in ("ftp://example.com", "javascript:alert(1)", "http://example.com:99999"):
+        response = client.post("/analyze-url", json={"url": bad_url})
+        assert response.status_code == 422
+
+
+def test_rate_limiter_returns_429(monkeypatch):
+    from backend.app import main
+
+    monkeypatch.setattr(main, "RATE_LIMIT_REQUESTS", 2)
+    monkeypatch.setattr(main, "RATE_LIMIT_WINDOW_SECONDS", 60)
+    with main._rate_limit_lock:
+        main._rate_limit_buckets.clear()
+
+    assert main._check_rate_limit("203.0.113.10") is None
+    assert main._check_rate_limit("203.0.113.10") is None
+    retry_after = main._check_rate_limit("203.0.113.10")
+    assert isinstance(retry_after, int)
+    assert retry_after >= 1
+
+    with main._rate_limit_lock:
+        main._rate_limit_buckets.clear()

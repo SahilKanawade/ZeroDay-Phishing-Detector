@@ -1,1010 +1,126 @@
-\# Zero-Day Phishing Detector
+# Zero-Day Phishing Detector
 
+An explainable hybrid phishing detection framework combining URL lexical/brand analysis, DNS inspection, SSRF-hardened webpage analysis, multi-provider opt-in threat intelligence + zero-day heuristics, a missing-aware **HistGradientBoosting ensemble** with per-URL local attribution, and an explainable hybrid risk engine.
 
-
-\### An Explainable Hybrid AI Framework for Real-Time Zero-Day Phishing Website Detection Using Multi-Modal Feature Analysis
-
-
-
-\## Overview
-
-
-
-Zero-Day Phishing Detector is a cybersecurity research project designed to detect potentially malicious and phishing websites using multiple layers of analysis.
-
-
-
-The system combines URL analysis, domain and DNS analysis, webpage and HTML analysis, machine learning, threat intelligence heuristics, hybrid risk scoring, and Explainable AI (XAI).
-
-
-
-The goal is to provide real-time phishing detection along with understandable reasons behind the security assessment.
-
-
-
-\## Key Features
-
-
-
-\* URL structure and feature analysis
-
-\* Domain and DNS analysis
-
-\* Webpage and HTML analysis
-
-\* Machine Learning-based phishing classification
-
-\* Random Forest phishing detection model
-
-\* Threat intelligence heuristic analysis
-
-\* Hybrid risk scoring from 0–100
-
-\* Explainable AI (XAI)
-
-\* Machine-learning feature importance
-
-\* Real-time FastAPI backend
-
-\* React-based security dashboard
-
-\* Browser extension architecture
-
-\* API health monitoring
-
-\* Vercel frontend deployment support
-
-\* Render backend deployment support
-
-
-
-\## System Architecture
-
-
+## Architecture
 
 ```text
-
-&#x20;                        User
-
-&#x20;                          |
-
-&#x20;                          v
-
-&#x20;                   Vercel Frontend
-
-&#x20;                   React + Vite
-
-&#x20;                          |
-
-&#x20;                          | HTTPS API Request
-
-&#x20;                          v
-
-&#x20;                   Render Backend
-
-&#x20;                   FastAPI + Python
-
-&#x20;                          |
-
-&#x20;         +----------------+----------------+
-
-&#x20;         |                |                |
-
-&#x20;         v                v                v
-
-&#x20;    URL Analysis    Domain / DNS      HTML Analysis
-
-&#x20;         |                |                |
-
-&#x20;         +----------------+----------------+
-
-&#x20;                          |
-
-&#x20;                          v
-
-&#x20;                 Threat Intelligence
-
-&#x20;                          |
-
-&#x20;                          v
-
-&#x20;                 Machine Learning
-
-&#x20;                          |
-
-&#x20;                          v
-
-&#x20;                  Explainable AI
-
-&#x20;                          |
-
-&#x20;                          v
-
-&#x20;                 Hybrid Risk Engine
-
-&#x20;                          |
-
-&#x20;                          v
-
-&#x20;                 Security Assessment
-
+React + Vite Frontend (frontend/)
+        |
+        |  POST /analyze-url
+        v
+FastAPI Backend (backend/app/main.py)
+  1. url_analyzer.py         — URL structure, port, encoding, brand/typosquatting
+  2. domain_analyzer.py      — DNS resolution with non-public IP filtering
+  3. html_analyzer.py        — DNS-pinned fetch (pinned_transport.py) + HTML parsing
+  4. feature_fusion.py       — 30-feature UCI vector + live feature coverage stats
+  5. ml_predictor.py         — 3-model HistGradientBoosting soft-voting ensemble
+                               + leave-one-out local feature contributions
+  6. threat_intelligence.py  — Zero-day local heuristics (entropy, homograph,
+                               abused hosting, lures) + opt-in PhishTank,
+                               URLhaus, OpenPhish local feed, Google Safe
+                               Browsing v4, and RDAP domain age
+  7. risk_engine.py          — Hybrid 0–100 score & 4-state verdict
+  8. explainability.py       — Observed evidence, per-URL ML impact, warnings,
+                               and out-of-fold permutation importances
 ```
 
+## Key Security & Privacy Controls
 
+- **SSRF protection** (`pinned_transport.py` & `html_analyzer.py`): DNS-pinned connections prevent DNS rebinding TOCTOU; only globally routable IPs (`is_global`) and ports `80`/`443` are permitted; manual redirect validation (`MAX_REDIRECTS = 5`) with canonicalized loop detection; `trust_env = False`; credentialed URLs and non-HTTP(S) schemes rejected; `Accept-Encoding: identity` with 2 MB streamed response limit and best-effort 20 s total budget; TLS hostname/SNI verification preserved.
+- **URL privacy**: `url_utils.sanitize_url()` strips credentials, query values, and fragments before returning URLs from the API.
+- **Opt-in threat intelligence**: All external providers (`PhishTank`, `URLhaus`, `OpenPhish`, `Google Safe Browsing`, `RDAP`) default to `false`. When enabled:
+  - credentials and fragments are always stripped (query strings stripped unless `PHISHTANK_INCLUDE_QUERY=true`),
+  - OpenPhish downloads the feed into memory and matches strictly locally (submitted URLs never leave the server),
+  - RDAP transmits only the registrable domain,
+  - provider responses are capped (1 MB API JSON / 4 MB OpenPhish feed) and cached with bounded TTLs.
+- **API protections**: strict CORS (`allow_credentials=False`, explicit methods/headers), per-IP sliding-window rate limiting (`RATE_LIMIT_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS`), and bounded scan concurrency (`MAX_CONCURRENT_SCANS`).
 
-\## How It Works
+## Machine Learning
 
+The production artifact (`ml/models/phishing_model.pkl`, **1.30 MB**) is a single bundle loaded once and shared between `ml_predictor.py` and `explainability.py`, containing:
+- a 3-model soft-voting **`HistGradientBoostingClassifier` ensemble** (`hgb_balanced`, `hgb_deep`, `hgb_regularized`, weights `[3, 2, 1]`),
+- **23 measurable features** from the deduplicated, contradiction-free UCI Phishing Websites dataset (#327), trained with `NaN` missingness augmentation so unreachable pages or unverified TLS connections use native missing-value splits instead of biased zero-imputation,
+- **out-of-fold permutation global feature importances**,
+- an **OOF F1-tuned decision threshold** (`0.510`),
+- and **leave-one-out per-URL local feature contributions** (`delta = P(phishing | x) - P(phishing | x_i = NaN)`) computed via a single vectorized batch call.
 
+The 7 permanently unmeasured legacy UCI features (`domain_registration_length`, `age_of_domain`, `web_traffic`, `page_rank`, `google_index`, `links_pointing_to_page`, `statistical_report`) are excluded from the estimator while still disclosed in `KNOWN_UNAVAILABLE_FEATURES` and `feature_coverage`.
 
-The user submits a website URL through the React dashboard.
+### 5-Fold Deduplicated Out-of-Fold CV (`ml/training/train_model.py`)
 
+| Scenario | Accuracy | Precision | Recall | F1 | ROC-AUC | Brier | Log-Loss | Threshold |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Full (23 measurable) | 0.9676 | 0.9704 | 0.9614 | 0.9659 | 0.9951 | 0.0257 | 0.0891 | 0.510 |
+| No TLS (`sslfinal_state = NaN`) | 0.9196 | 0.9337 | 0.8950 | 0.9139 | 0.9813 | 0.0538 | 0.1731 | 0.500 |
+| URL + DNS only (HTML & TLS = `NaN`) | 0.7431 | 0.7071 | 0.7879 | 0.7453 | 0.8254 | 0.1666 | 0.4856 | 0.500 |
 
+*Note: UCI #327 lacks domain/URL identifiers for domain-grouped CV and reflects historical feature distributions. Treat scores and probabilities as informational indicators, not absolute guarantees.*
 
-The backend then performs multiple analysis stages:
+## Threat Intelligence
 
+- **Local zero-day heuristics (always enabled):** Shannon entropy & digit-ratio DGA detection, mixed-script Unicode homograph & punycode detection, 40+ high-abuse TLDs, commonly abused free-hosting/tunnel suffixes, categorized lure keywords (`credential`, `urgency`, `finance`, `account_recovery`), embedded open-redirect URL lures, and executable/archive download extensions.
+- **Opt-in external feeds:** PhishTank, URLhaus (abuse.ch), OpenPhish community feed (local in-memory match), Google Safe Browsing v4, and RDAP domain age (`<30` / `<90` day detection).
 
+## Local Setup
 
-1\. URL feature extraction
-
-2\. Domain and DNS analysis
-
-3\. Webpage and HTML analysis
-
-4\. Threat intelligence heuristic analysis
-
-5\. Machine learning prediction
-
-6\. Explainable AI analysis
-
-7\. Hybrid risk scoring
-
-
-
-The results are combined and presented through the web dashboard.
-
-
-
-\## Machine Learning
-
-
-
-The project uses a \*\*Random Forest Classifier\*\* trained using the \*\*UCI Phishing Websites Dataset\*\*.
-
-
-
-The model uses 30 features related to URL characteristics, domain information, webpage indicators, and phishing-related attributes.
-
-
-
-The trained model is stored at:
-
-
-
-```text
-
-ml/models/phishing\_model.pkl
-
-```
-
-
-
-\### Dataset
-
-
-
-UCI Phishing Websites Dataset:
-
-
-
-https://archive.ics.uci.edu/dataset/327/phishing
-
-
-
-\## Analysis Layers
-
-
-
-\### 1. URL Analysis
-
-
-
-The system analyzes characteristics such as:
-
-
-
-\* URL length
-
-\* Hostname length
-
-\* Number of dots
-
-\* Number of hyphens
-
-\* Number of slashes
-
-\* HTTPS usage
-
-\* Suspicious keywords
-
-\* IP address usage
-
-\* URL shortening
-
-\* Subdomain indicators
-
-\* Suspicious URL patterns
-
-
-
-\### 2. Domain and DNS Analysis
-
-
-
-The system checks:
-
-
-
-\* Domain availability
-
-\* DNS resolution
-
-\* DNS records
-
-\* Resolved IP addresses
-
-
-
-\### 3. Webpage and HTML Analysis
-
-
-
-The system analyzes accessible webpages for indicators such as:
-
-
-
-\* HTML forms
-
-\* Password fields
-
-\* External form actions
-
-\* External links
-
-\* Iframes
-
-\* Suspicious JavaScript behavior
-
-\* Hidden elements
-
-\* External resources
-
-\* Popup-related behavior
-
-
-
-\### 4. Threat Intelligence
-
-
-
-The current threat-intelligence layer uses local heuristic indicators including:
-
-
-
-\* Suspicious keywords
-
-\* Suspicious URL patterns
-
-\* Suspicious TLD indicators
-
-
-
-External reputation services are not currently integrated.
-
-
-
-\### 5. Hybrid Risk Engine
-
-
-
-The different analysis layers are combined to generate a risk score from 0 to 100.
-
-
-
-```text
-
-0 ------------------------------ 100
-
-Low             Medium            High
-
-```
-
-
-
-The risk score represents a security assessment and should not be treated as absolute certainty.
-
-
-
-\### 6. Explainable AI
-
-
-
-The system provides explanations including:
-
-
-
-\* Observed suspicious indicators
-
-\* Positive security indicators
-
-\* Machine-learning prediction
-
-\* Feature importance
-
-\* Threat-intelligence findings
-
-\* Analysis limitations
-
-
-
-This helps users understand why a URL received its assessment.
-
-
-
-\## Technology Stack
-
-
-
-\### Frontend
-
-
-
-\* React
-
-\* Vite
-
-\* JavaScript
-
-\* CSS
-
-
-
-\### Backend
-
-
-
-\* Python
-
-\* FastAPI
-
-\* Uvicorn
-
-\* Requests
-
-\* BeautifulSoup
-
-
-
-\### Machine Learning
-
-
-
-\* Scikit-learn
-
-\* Pandas
-
-\* NumPy
-
-\* Random Forest
-
-\* Feature Engineering
-
-\* Hybrid Risk Scoring
-
-\* Explainable AI
-
-
-
-\## Project Structure
-
-
-
-```text
-
-ZeroDay-Phishing-Detector/
-
-│
-
-├── backend/
-
-│   └── app/
-
-│       ├── main.py
-
-│       ├── url\_analyzer.py
-
-│       ├── domain\_analyzer.py
-
-│       ├── html\_analyzer.py
-
-│       ├── threat\_intelligence.py
-
-│       ├── feature\_fusion.py
-
-│       ├── risk\_engine.py
-
-│       └── explainability.py
-
-│
-
-├── frontend/
-
-│   ├── src/
-
-│   │   ├── App.jsx
-
-│   │   ├── index.css
-
-│   │   └── main.jsx
-
-│   ├── package.json
-
-│   └── index.html
-
-│
-
-├── ml/
-
-│   ├── dataset/
-
-│   ├── preprocessing/
-
-│   ├── training/
-
-│   ├── models/
-
-│   │   └── phishing\_model.pkl
-
-│   └── evaluation/
-
-│
-
-├── datasets/
-
-├── docs/
-
-├── extension/
-
-│
-
-├── .gitignore
-
-├── LICENSE
-
-└── README.md
-
-```
-
-
-
-\## Local Installation
-
-
-
-\### 1. Clone the Repository
-
-
-
-```bash
-
-git clone https://github.com/YOUR-USERNAME/ZeroDay-Phishing-Detector.git
-
-cd ZeroDay-Phishing-Detector
-
-```
-
-
-
-\### 2. Backend Setup
-
-
-
-Create a Python virtual environment:
-
-
+### Backend
 
 ```powershell
-
-python -m venv venv
-
-```
-
-
-
-Activate the environment:
-
-
-
-```powershell
-
-.\\venv\\Scripts\\Activate.ps1
-
-```
-
-
-
-Install the backend dependencies:
-
-
-
-```powershell
-
-pip install -r backend/requirements.txt
-
-```
-
-
-
-\### 3. Start the Backend
-
-
-
-From the project root:
-
-
-
-```powershell
-
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r backend/requirements-dev.txt
 python -m uvicorn backend.app.main:app --reload
-
 ```
 
-
-
-The backend will normally be available at:
-
-
-
-```text
-
-http://127.0.0.1:8000
-
-```
-
-
-
-FastAPI Swagger documentation:
-
-
-
-```text
-
-http://127.0.0.1:8000/docs
-
-```
-
-
-
-Health endpoint:
-
-
-
-```text
-
-http://127.0.0.1:8000/health
-
-```
-
-
-
-\### 4. Frontend Setup
-
-
-
-Open another terminal:
-
-
+### Frontend
 
 ```powershell
-
 cd frontend
-
 npm install
-
+npm run dev
 ```
 
+Copy `frontend/.env.example` to `frontend/.env` and set `VITE_API_URL` to your backend URL.
 
+## Environment Variables
 
-Start the development server:
+| Variable | Default | Purpose |
+|---|---|---|
+| `FRONTEND_URL` | `""` | Additional allowed CORS origin |
+| `LOG_LEVEL` | `INFO` | Python logging level |
+| `PHISHTANK_ENABLED` | `false` | Opt-in PhishTank API lookup |
+| `PHISHTANK_APP_KEY` | `""` | Optional PhishTank API key |
+| `PHISHTANK_INCLUDE_QUERY` | `false` | Include query string in external URL lookups |
+| `URLHAUS_ENABLED` | `false` | Opt-in abuse.ch URLhaus lookup |
+| `URLHAUS_AUTH_KEY` | `""` | Optional URLhaus `Auth-Key` header |
+| `OPENPHISH_ENABLED` | `false` | Opt-in OpenPhish feed (local matching) |
+| `SAFE_BROWSING_ENABLED` | `false` | Opt-in Google Safe Browsing v4 lookup |
+| `GOOGLE_SAFE_BROWSING_API_KEY` | `""` | API key for Google Safe Browsing v4 |
+| `RDAP_ENABLED` | `false` | Opt-in RDAP domain age check (domain only) |
+| `RATE_LIMIT_REQUESTS` | `30` | Max `/analyze-url` requests per window per client IP |
+| `RATE_LIMIT_WINDOW_SECONDS` | `60` | Rate-limit sliding window duration |
+| `MAX_CONCURRENT_SCANS` | `8` | Max concurrent `/analyze-url` executions |
+| `VITE_API_URL` | `http://127.0.0.1:8000` | Backend API base URL for the frontend |
 
-
+## Verification
 
 ```powershell
+# Backend tests
+python -m pytest -q
 
-npm run dev
+# Frontend lint & build
+cd frontend
+npm run lint
+npm run build
 
+# Retrain upgraded ensemble bundle
+python ml/training/train_model.py
+
+# Smoke-check saved model artifact
+python ml/evaluation/evaluate_saved_model.py
 ```
 
+## Author & License
 
-
-The frontend will normally be available at:
-
-
-
-```text
-
-http://localhost:5173
-
-```
-
-
-
-\## Environment Configuration
-
-
-
-The frontend uses an environment variable to connect to the backend.
-
-
-
-Create:
-
-
-
-```text
-
-frontend/.env
-
-```
-
-
-
-For local development:
-
-
-
-```env
-
-VITE\_API\_URL=http://127.0.0.1:8000
-
-```
-
-
-
-For production deployment, the value should be replaced with the deployed Render backend URL.
-
-
-
-Do not commit private secrets or environment files containing sensitive information.
-
-
-
-\## Deployment
-
-
-
-The project is designed as a two-part deployment:
-
-
-
-```text
-
-Frontend  →  Vercel
-
-Backend   →  Render
-
-```
-
-
-
-\### Frontend — Vercel
-
-
-
-The React/Vite frontend can be deployed to Vercel.
-
-
-
-The Vercel environment variable should be configured as:
-
-
-
-```text
-
-VITE\_API\_URL=<YOUR-RENDER-BACKEND-URL>
-
-```
-
-
-
-Example:
-
-
-
-```text
-
-VITE\_API\_URL=https://your-backend.onrender.com
-
-```
-
-
-
-\### Backend — Render
-
-
-
-The FastAPI backend can be deployed as a Render web service.
-
-
-
-The backend should be configured to run with Uvicorn.
-
-
-
-Example production start command:
-
-
-
-```text
-
-uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT
-
-```
-
-
-
-The final Render URL will be used by the Vercel frontend through the `VITE\_API\_URL` environment variable.
-
-
-
-\### Deployment Architecture
-
-
-
-```text
-
-&#x20;                 Internet User
-
-&#x20;                      |
-
-&#x20;                      v
-
-&#x20;            Vercel React Frontend
-
-&#x20;                      |
-
-&#x20;                HTTPS Request
-
-&#x20;                      |
-
-&#x20;                      v
-
-&#x20;            Render FastAPI Backend
-
-&#x20;                      |
-
-&#x20;         +------------+------------+
-
-&#x20;         |            |            |
-
-&#x20;         v            v            v
-
-&#x20;      URL/DNS      HTML       ML Model
-
-&#x20;      Analysis    Analysis    Prediction
-
-&#x20;         |            |            |
-
-&#x20;         +------------+------------+
-
-&#x20;                      |
-
-&#x20;                      v
-
-&#x20;               Risk Assessment
-
-&#x20;                      |
-
-&#x20;                      v
-
-&#x20;                 JSON Response
-
-&#x20;                      |
-
-&#x20;                      v
-
-&#x20;            Vercel Dashboard
-
-```
-
-
-
-\## Security Considerations
-
-
-
-The webpage analyzer performs server-side requests to URLs submitted for analysis.
-
-
-
-Before using the application as a public production service, additional security controls should be implemented, including:
-
-
-
-\* SSRF protection
-
-\* Blocking private and loopback IP addresses
-
-\* Redirect validation
-
-\* Response-size limits
-
-\* Maximum redirect limits
-
-\* Request timeouts
-
-\* Rate limiting
-
-\* Input validation
-
-\* Logging and monitoring
-
-
-
-The application should not be treated as a guarantee that a website is safe or malicious.
-
-
-
-\## Limitations
-
-
-
-\* Machine-learning predictions depend on the training dataset and selected features.
-
-\* The current threat-intelligence layer is heuristic-based.
-
-\* Some websites may block automated requests.
-
-\* JavaScript-heavy websites may not be fully represented by static HTML analysis.
-
-\* External reputation APIs are not currently integrated.
-
-\* Risk scores are security assessments and should not be interpreted as absolute certainty.
-
-\* Detection performance may vary for previously unseen phishing techniques.
-
-
-
-\## Future Development
-
-
-
-\* Browser extension integration
-
-\* Real-time external threat intelligence
-
-\* Additional machine-learning models
-
-\* Improved zero-day detection
-
-\* Advanced JavaScript analysis
-
-\* Dynamic webpage analysis
-
-\* Model calibration
-
-\* Continuous model evaluation
-
-\* Production security hardening
-
-\* Security monitoring and rate limiting
-
-\* Automated threat intelligence integration
-
-
-
-\## Project Goals
-
-
-
-The project aims to improve phishing detection by combining:
-
-
-
-```text
-
-URL Features
-
-&#x20;    +
-
-Domain Intelligence
-
-&#x20;    +
-
-Webpage Analysis
-
-&#x20;    +
-
-Threat Indicators
-
-&#x20;    +
-
-Machine Learning
-
-&#x20;    +
-
-Explainable AI
-
-&#x20;    =
-
-Hybrid Phishing Risk Assessment
-
-```
-
-
-
-The primary goals are:
-
-
-
-1\. Detect potentially malicious phishing URLs.
-
-2\. Improve detection of previously unseen phishing websites.
-
-3\. Reduce dependence on blacklist-only detection.
-
-4\. Provide understandable explanations for security assessments.
-
-5\. Build a foundation for real-time browser-based phishing protection.
-
-
-
-\## Responsible Use
-
-
-
-This project is intended for:
-
-
-
-\* Cybersecurity education
-
-\* Academic research
-
-\* Defensive security analysis
-
-\* Authorized security testing
-
-
-
-Do not use this project to access, disrupt, or interact with websites without appropriate authorization.
-
-
-
-\## Author
-
-
-
-\*\*Sahil Kanawade\*\*
-
-
-
-Cybersecurity Student
-
-
-
-\## License
-
-
-
-Copyright © 2026 Sahil Kanawade.
-
-
-
-All Rights Reserved.
-
-
-
-See the `LICENSE` file for details.
-
-
-
+Copyright © 2026 Sahil Kanawade. All Rights Reserved. See [LICENSE](LICENSE).

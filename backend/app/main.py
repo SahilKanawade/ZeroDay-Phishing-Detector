@@ -1,24 +1,27 @@
-
-import os
+from collections import deque
 import logging
+import os
+import threading
+import time
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from backend.app.services.url_analyzer import analyze_url
 from backend.app.services.domain_analyzer import analyze_domain
-from backend.app.services.html_analyzer import (
-    analyze_html,
-    sanitize_url,
+from backend.app.services.explainability import explain_prediction
+from backend.app.services.feature_fusion import (
+    build_model_feature_coverage,
+    build_model_features,
 )
-from backend.app.services.feature_fusion import build_model_features
+from backend.app.services.html_analyzer import analyze_html
 from backend.app.services.ml_predictor import predict_phishing
 from backend.app.services.risk_engine import calculate_risk
 from backend.app.services.threat_intelligence import (
     analyze_threat_intelligence,
 )
-from backend.app.services.explainability import explain_prediction
+from backend.app.services.url_analyzer import analyze_url
+from backend.app.services.url_utils import sanitize_url
 
 
 # ---------------------------------------------------------
@@ -31,6 +34,59 @@ logging.basicConfig(
 )
 
 logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------
+# Rate Limiting & Concurrency Limits
+# ---------------------------------------------------------
+
+def _positive_int_env(name: str, default: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+        return value if value > 0 else default
+    except ValueError:
+        return default
+
+
+RATE_LIMIT_REQUESTS = _positive_int_env("RATE_LIMIT_REQUESTS", 30)
+RATE_LIMIT_WINDOW_SECONDS = _positive_int_env("RATE_LIMIT_WINDOW_SECONDS", 60)
+MAX_RATE_LIMIT_CLIENTS = 10000
+MAX_CONCURRENT_SCANS = _positive_int_env("MAX_CONCURRENT_SCANS", 8)
+
+_rate_limit_lock = threading.Lock()
+_rate_limit_buckets: dict[str, deque[float]] = {}
+_scan_semaphore = threading.BoundedSemaphore(MAX_CONCURRENT_SCANS)
+
+
+def _check_rate_limit(client_key: str) -> int | None:
+    """Return Retry-After seconds if rate-limited, else None."""
+    now = time.monotonic()
+    cutoff = now - RATE_LIMIT_WINDOW_SECONDS
+
+    with _rate_limit_lock:
+        if (
+            client_key not in _rate_limit_buckets
+            and len(_rate_limit_buckets) >= MAX_RATE_LIMIT_CLIENTS
+        ):
+            stale_keys = [
+                key
+                for key, timestamps in _rate_limit_buckets.items()
+                if not timestamps or timestamps[-1] <= cutoff
+            ]
+            for key in stale_keys:
+                _rate_limit_buckets.pop(key, None)
+            if len(_rate_limit_buckets) >= MAX_RATE_LIMIT_CLIENTS:
+                _rate_limit_buckets.pop(next(iter(_rate_limit_buckets)), None)
+
+        bucket = _rate_limit_buckets.setdefault(client_key, deque())
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+
+        if len(bucket) >= RATE_LIMIT_REQUESTS:
+            return max(1, int(RATE_LIMIT_WINDOW_SECONDS - (now - bucket[0])) + 1)
+
+        bucket.append(now)
+        return None
 
 
 # ---------------------------------------------------------
@@ -61,9 +117,9 @@ if FRONTEND_URL:
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Accept"],
 )
 
 
@@ -107,7 +163,7 @@ def health():
 # ---------------------------------------------------------
 
 @app.post("/analyze-url")
-def analyze_website(request: URLRequest):
+def analyze_website(request: URLRequest, http_request: Request):
 
     url = request.url.strip()
 
@@ -117,13 +173,38 @@ def analyze_website(request: URLRequest):
             detail="URL cannot be empty or contain only whitespace.",
         )
 
+    client_host = (
+        http_request.client.host
+        if http_request.client and http_request.client.host
+        else "unknown"
+    )
+    retry_after = _check_rate_limit(client_host)
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many analysis requests. Please wait and try again.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    if not _scan_semaphore.acquire(blocking=False):
+        raise HTTPException(
+            status_code=503,
+            detail="Analysis capacity reached. Please retry shortly.",
+        )
+
     try:
 
         # -------------------------------------------------
-        # 1. URL ANALYSIS
+        # 1. URL ANALYSIS (validate before outbound I/O)
         # -------------------------------------------------
 
-        url_features = analyze_url(url)
+        try:
+            url_features = analyze_url(url)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail=str(exc),
+            ) from exc
 
         # -------------------------------------------------
         # 2. DOMAIN / DNS ANALYSIS
@@ -138,10 +219,15 @@ def analyze_website(request: URLRequest):
         html_features = analyze_html(url)
 
         # -------------------------------------------------
-        # 4. FEATURE FUSION
+        # 4. FEATURE FUSION & COVERAGE
         # -------------------------------------------------
 
         model_features = build_model_features(
+            url_features,
+            domain_features,
+            html_features,
+        )
+        feature_coverage = build_model_feature_coverage(
             url_features,
             domain_features,
             html_features,
@@ -151,7 +237,11 @@ def analyze_website(request: URLRequest):
         # 5. MACHINE LEARNING PREDICTION
         # -------------------------------------------------
 
-        prediction = predict_phishing(model_features)
+        prediction = predict_phishing(
+            model_features,
+            unmeasured_features=feature_coverage.get("unavailable_features"),
+            raw_url=url,
+        )
 
         # -------------------------------------------------
         # 6. THREAT INTELLIGENCE
@@ -182,6 +272,8 @@ def analyze_website(request: URLRequest):
             prediction,
             threat_intelligence,
             model_features,
+            unmeasured_features=feature_coverage.get("unavailable_features"),
+            raw_url=url,
         )
 
         # -------------------------------------------------
@@ -198,6 +290,7 @@ def analyze_website(request: URLRequest):
             "domain_analysis": domain_features,
             "html_analysis": html_features,
             "model_features": model_features,
+            "feature_coverage": feature_coverage,
             "prediction": prediction,
             "threat_intelligence": threat_intelligence,
             "risk_assessment": risk_assessment,
@@ -219,3 +312,6 @@ def analyze_website(request: URLRequest):
                 "Please try again later."
             ),
         )
+
+    finally:
+        _scan_semaphore.release()

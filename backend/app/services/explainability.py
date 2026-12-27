@@ -1,19 +1,15 @@
 
 import math
 from numbers import Real
-from pathlib import Path
 
-import joblib
+from backend.app.services import ml_predictor
 
 
 # ==========================================================
-# LOAD MODEL
+# SHARE LOADED MODEL (AVOIDS DOUBLE JOBLIB DESERIALIZATION)
 # ==========================================================
 
-BASE_DIR = Path(__file__).resolve().parents[3]
-MODEL_PATH = BASE_DIR / "ml" / "models" / "phishing_model.pkl"
-
-model = joblib.load(MODEL_PATH)
+model = ml_predictor.model
 
 
 # ==========================================================
@@ -92,6 +88,47 @@ FEATURE_DESCRIPTIONS = {
     "google_index": "Whether the page is indexed by Google.",
     "links_pointing_to_page": "Number or category of links pointing to the page.",
     "statistical_report": "Statistical reputation information.",
+    "url_len": "Total length of the URL host, path, and query.",
+    "host_len": "Length of the hostname.",
+    "path_len": "Length of the URL path.",
+    "query_len": "Length of the URL query string.",
+    "reg_label_len": "Length of the registrable domain label.",
+    "max_sub_len": "Length of the longest subdomain label.",
+    "dot_count": "Number of dots in the hostname.",
+    "subdomain_count": "Number of subdomain levels.",
+    "hyphen_host": "Number of hyphens in the hostname.",
+    "hyphen_path": "Number of hyphens in the path.",
+    "slash_count": "Number of slashes in the path.",
+    "query_param_count": "Number of query parameters.",
+    "encoded_seq_count": "Number of percent-encoded character sequences.",
+    "at_symbol": "Whether an @ symbol appears in the URL authority/path.",
+    "double_slash_path": "Whether a double slash appears in the URL path.",
+    "tld_len": "Length of the top-level domain suffix.",
+    "digit_count_host": "Number of numeric digits in the hostname.",
+    "digit_ratio_host": "Fraction of hostname characters that are digits.",
+    "digit_ratio_url": "Fraction of URL characters that are digits.",
+    "max_label_entropy": "Highest Shannon entropy across hostname labels (DGA signal).",
+    "path_entropy": "Shannon entropy of the URL path.",
+    "vowel_ratio_host": "Fraction of alphabetic hostname characters that are vowels.",
+    "max_consecutive_digits": "Longest contiguous digit sequence in the hostname.",
+    "max_consecutive_consonants": "Longest contiguous consonant sequence in the hostname.",
+    "special_char_count": "Count of unusual punctuation/special characters in the URL.",
+    "is_ip_host": "Whether the hostname is a raw IP address.",
+    "has_nonstandard_port": "Whether a port other than 80/443 is specified.",
+    "is_shortener": "Whether the domain is a known URL shortener.",
+    "is_suspicious_tld": "Whether the TLD is on the high-abuse indicator list.",
+    "is_abused_hosting": "Whether the host uses a frequently abused free-hosting/tunnel service.",
+    "homograph_or_punycode": "Whether mixed Unicode scripts or punycode appear in the hostname.",
+    "has_https_in_host": "Whether 'https' appears as text inside the hostname.",
+    "brand_impersonation": "Whether a known brand appears in a non-official hostname.",
+    "brand_typosquatting": "Whether the domain resembles a known brand via typo or digit substitution.",
+    "embedded_url_in_query": "Whether another URL is embedded inside query parameters.",
+    "suspicious_download_ext": "Whether the path ends in an executable or archive extension.",
+    "kw_credential": "Count of credential-lure keywords in the URL.",
+    "kw_urgency": "Count of urgency-lure keywords in the URL.",
+    "kw_finance": "Count of finance-lure keywords in the URL.",
+    "kw_recovery": "Count of account-recovery lure keywords in the URL.",
+    "char_continuation_ratio": "Character-type continuity ratio across the hostname.",
 }
 
 
@@ -193,16 +230,42 @@ def _get_global_feature_importance(model_features):
     """
 
     result = []
-    importances = getattr(model, "feature_importances_", None)
-
-    if importances is None:
-        return result
 
     try:
-        if len(importances) != len(MODEL_FEATURES):
+        # Use out-of-fold permutation importances when running the active
+        # production ensemble bundle (supports models without Gini importances).
+        if (
+            model is ml_predictor._LOADED_PRODUCTION_MODEL
+            and ml_predictor.GLOBAL_FEATURE_IMPORTANCES
+        ):
+            for feature, importance in ml_predictor.GLOBAL_FEATURE_IMPORTANCES.items():
+                if not _is_finite_number(importance):
+                    continue
+                result.append({
+                    "feature": feature,
+                    "description": FEATURE_DESCRIPTIONS.get(
+                        feature,
+                        "Model feature.",
+                    ),
+                    "importance": round(float(importance), 4),
+                    "current_value": model_features.get(feature),
+                })
+            result.sort(key=lambda item: item["importance"], reverse=True)
+            return result[:10]
+
+        importances = getattr(model, "feature_importances_", None)
+        if importances is None:
             return result
 
-        for feature, importance in zip(MODEL_FEATURES, importances):
+        model_feature_names = getattr(model, "feature_names_in_", None)
+        if model_feature_names is not None and len(importances) == len(model_feature_names):
+            feature_names = [str(name) for name in model_feature_names]
+        elif len(importances) == len(MODEL_FEATURES):
+            feature_names = MODEL_FEATURES
+        else:
+            return result
+
+        for feature, importance in zip(feature_names, importances):
             if not _is_finite_number(importance):
                 continue
 
@@ -237,7 +300,9 @@ def explain_prediction(
     html_features,
     prediction,
     threat_intelligence,
-    model_features
+    model_features,
+    unmeasured_features=None,
+    raw_url=None,
 ):
 
     url_features = _as_dict(url_features)
@@ -314,6 +379,56 @@ def explain_prediction(
             "indicator": "Multiple subdomains",
             "value": True,
             "explanation": "Multiple subdomains were detected."
+        })
+
+    if url_features.get("url_length") == -1:
+        evidence.append({
+            "category": "URL",
+            "indicator": "Long URL",
+            "value": url_features.get("raw_url_length"),
+            "explanation": "The URL is unusually long."
+        })
+
+    if url_features.get("double_slash_redirecting") == -1:
+        evidence.append({
+            "category": "URL",
+            "indicator": "Double-slash redirect pattern",
+            "value": True,
+            "explanation": (
+                "A double-slash redirect pattern was detected in the URL path."
+            )
+        })
+
+    if url_features.get("https_token") == -1:
+        evidence.append({
+            "category": "URL",
+            "indicator": "HTTPS token in hostname",
+            "value": True,
+            "explanation": (
+                "The hostname contains the text 'https', which can mislead users."
+            )
+        })
+
+    if url_features.get("brand_impersonation") is True:
+        matches = _unique_strings(url_features.get("brand_matches"))
+        evidence.append({
+            "category": "URL",
+            "indicator": "Possible brand impersonation",
+            "value": matches or True,
+            "explanation": (
+                "A known brand name appears in a non-official hostname."
+            )
+        })
+
+    if url_features.get("brand_typosquatting") is True:
+        matches = _unique_strings(url_features.get("brand_matches"))
+        evidence.append({
+            "category": "URL",
+            "indicator": "Possible brand typosquatting",
+            "value": matches or True,
+            "explanation": (
+                "The domain resembles a known brand via a typo or digit substitution."
+            )
         })
 
     # ======================================================
@@ -481,6 +596,16 @@ def explain_prediction(
                 )
             })
 
+        if html_features.get("popup_behavior") is True:
+            evidence.append({
+                "category": "HTML",
+                "indicator": "Popup behavior",
+                "value": True,
+                "explanation": (
+                    "The webpage contains popup-triggering script patterns."
+                )
+            })
+
     # ======================================================
     # 5. INPUT QUALITY / UNAVAILABLE MODEL FEATURES
     # ======================================================
@@ -617,14 +742,28 @@ def explain_prediction(
         model_features
     )
 
+    local_contributions = (
+        ml_predictor.explain_local_contributions(
+            model_features,
+            unmeasured_features=unmeasured_features,
+            raw_url=raw_url,
+        )
+        if model is ml_predictor._LOADED_PRODUCTION_MODEL and (model_features or raw_url)
+        else []
+    )
+    for item in local_contributions:
+        item["description"] = FEATURE_DESCRIPTIONS.get(
+            item["feature"], "Model feature."
+        )
+
     # ======================================================
     # 9. SUMMARY
     # ======================================================
 
-    if threat_level == "high":
+    if threat_level == "high" or url_features.get("brand_impersonation") is True:
         summary = "High-risk indicators were detected."
 
-    elif threat_level == "medium":
+    elif threat_level == "medium" or url_features.get("brand_typosquatting") is True:
         summary = "Multiple suspicious indicators were detected."
 
     elif ml_label == "unknown":
@@ -659,7 +798,13 @@ def explain_prediction(
             "score": threat_score,
             "level": threat_level,
         },
+        "local_feature_contributions": local_contributions,
         "global_model_feature_importance": global_feature_importance,
+        "importance_method": (
+            ml_predictor.IMPORTANCE_METHOD
+            if model is ml_predictor._LOADED_PRODUCTION_MODEL
+            else "model_feature_importances"
+        ),
         "feature_importance_scope": (
             "Global model-level importance. These values describe "
             "the model overall and do not explain an individual URL."
